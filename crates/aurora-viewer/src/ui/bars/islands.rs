@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lllocationinputctrl.cpp, newview/lllocationinputctrl.h,
+//   newview/llpanelpresetscamerapulldown.cpp,
+//   newview/llpanelpresetscamerapulldown.h,
+//   newview/llpanelpresetspulldown.cpp, newview/llpanelpresetspulldown.h,
+//   llui/llstatgraph.cpp, llui/llstatgraph.h, newview/llstatusbar.cpp,
+//   newview/llstatusbar.h
+//     Copyright (C) 2010-2017, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora's top bar: glass islands laid over the world instead of a
 //! full-width band (variant A of the bars mockup the human validated). From
 //! the left: the Aurora menu, the bug report (when shown), the place
@@ -50,9 +66,11 @@ pub fn favorites_row_bottom(ctx: &egui::Context) -> Option<f32> {
     ctx.data(|d| d.get_temp::<f32>(Id::unique("bars_favorites_row_bottom")))
 }
 
-/// Save or clear the row edge shared by both top-bar styles.
+/// Save or clear the row edge shared by both top-bar styles, on the screen
+/// (the bars may be laid out at their own scale).
 pub(crate) fn set_favorites_row_bottom(ctx: &egui::Context, bottom: Option<f32>) {
     let id = Id::unique("bars_favorites_row_bottom");
+    let bottom = bottom.map(|bottom| crate::ui::bar_scale::to_screen_coord(ctx, bottom));
     ctx.data_mut(|d| {
         if let Some(bottom) = bottom {
             d.insert_temp(id, bottom);
@@ -299,10 +317,16 @@ pub fn top(
     // the conversations' thumbnails in an island of their own, left of the
     // account, where the Legacy Viewer's chiclets stand (#1134); the place
     // keeps two thirds of the row
-    let thumbs_w = crate::ui::chat::thumbnails::top_width(st.conversation_thumbnails, SLOT, PAD, (right - screen.left()) / 3.0);
+    let thumbs_w = crate::ui::chat::thumbnails::top_room(
+        st.conversation_thumbnails_scroll,
+        st.conversation_thumbnails,
+        SLOT,
+        PAD,
+        (right - screen.left()) / 3.0,
+    );
     if thumbs_w > 0.0 {
         let thumbs = row(screen, right - thumbs_w, right);
-        crate::ui::chat::thumbnails::reserve_top(&ctx, thumbs, SLOT, true);
+        crate::ui::chat::thumbnails::reserve_top(&ctx, thumbs, SLOT, true, None);
         right = thumbs.left() - MARGIN;
     }
     let left = screen.left() + MARGIN;
@@ -337,7 +361,10 @@ pub fn top(
 
     // each island is an area of its own: the pointer over it is over the
     // interface (`Context::is_pointer_over_egui`), between them over the world
-    notif.column = Some(Rect::from_min_max(sys_rect.min, bell_rect.max));
+    notif.column = Some(crate::ui::bar_scale::to_screen(
+        ui.ctx(),
+        Rect::from_min_max(sys_rect.min, bell_rect.max),
+    ));
     let bell_slot = Rect::from_center_size(bell_rect.center(), Vec2::splat(SLOT));
     area(&ctx, p, "bell", bell_rect, |ui| {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bell_slot));
@@ -347,8 +374,15 @@ pub fn top(
             crate::ui::notifications::bell(&mut child, p, icons, bell.unread, notif.open, bell.dnd, true)
         };
         let rect = resp.rect;
-        notif.anchor = Some(Pos2::new(rect.left(), bell_rect.bottom()));
-        notif.bell = Some(Rect::from_min_max(rect.min, Pos2::new(rect.right(), bell_rect.bottom())));
+        // (on the screen: the notification centre is at the windows' scale)
+        notif.anchor = Some(crate::ui::bar_scale::to_screen_pos(
+            child.ctx(),
+            Pos2::new(rect.left(), bell_rect.bottom()),
+        ));
+        notif.bell = Some(crate::ui::bar_scale::to_screen(
+            child.ctx(),
+            Rect::from_min_max(rect.min, Pos2::new(rect.right(), bell_rect.bottom())),
+        ));
         if resp.clicked() {
             notif.open = !notif.open;
         }
@@ -439,8 +473,11 @@ pub(super) fn menu_options(
             *action = BarAction::ShowBugButton(!st.show_bug_report);
         }
         // its own island, no block of a bar: no block settings
-        crate::ui::toolbar::section(ui, p, aurora_i18n::tr!("toolbar-button-settings"));
-        toolbar.button_edit_option(ui, p, &button, locked);
+        // locked, its settings are gone (human request, 2026-11-29)
+        if !locked {
+            crate::ui::toolbar::section(ui, p, aurora_i18n::tr!("toolbar-button-settings"));
+            toolbar.button_edit_option(ui, p, &button, locked);
+        }
         crate::ui::toolbar::native_context::start_group(ui, p);
         toolbar.interface_edit_menu(ui, p, Some("aurora_menu"));
     });
@@ -461,8 +498,9 @@ pub(crate) fn area_surface<R>(
     body: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
     // (the windows keep their title clear of it: `layout::clear_of_islands`)
-    crate::ui::layout::island_drawn(ctx, rect);
+    crate::ui::layout::island_drawn(ctx, crate::ui::bar_scale::to_screen(ctx, rect));
     egui::Area::new(Id::unique(("bars_island", name)))
+        .constrain_to(crate::ui::bar_scale::screen(ctx))
         .order(egui::Order::Middle)
         .fixed_pos(rect.min)
         .constrain(false)
@@ -594,6 +632,11 @@ pub(super) fn account_part(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, isla
         menu::context_menu_of_button(status, p, |ui| {
             if part == AccountPart::Status {
                 super::status_menu(ui, p, st.status, action);
+                // the balance block beside it is not drawn while the balance
+                // is hidden: its switch stays reachable here, not only in
+                // Preferences
+                menu::separator(ui, p);
+                super::balance_switch(ui, p, st, action);
                 crate::ui::toolbar::native_context::fallback(ui, p);
             } else {
                 super::balance_menu(ui, p, st, action);
@@ -621,6 +664,13 @@ pub(super) fn account_part(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, isla
         Some((egui::RectAlign::BOTTOM_START, 10.0)),
         |ui| {
             status_menu_body(ui, p, st.status, action);
+            // the left click too, a switch like the rows above it: a hidden
+            // balance has no block of its own to click (#5257)
+            menu::separator(ui, p);
+            let mut shown = st.show_balance;
+            if menu::toggle(ui, p, "coin-filled", aurora_i18n::tr!("ui-bars-show-balance"), &mut shown) {
+                *action = BarAction::ShowBalance(shown);
+            }
         },
     );
     status.on_hover_text(status_tip(&st.status));
@@ -913,7 +963,10 @@ pub(super) fn system_parts(
     let ctx = ui.ctx().clone();
     let on_button = ctx
         .input(|i| i.pointer.secondary_clicked().then_some(i.pointer.interact_pos()).flatten())
-        .is_some_and(|pos| !back.secondary_clicked() && island.contains(pos) && ctx.layer_id_at(pos) == Some(ui.layer_id()));
+        .map(|pos| crate::ui::bar_scale::local_pos(&ctx, pos))
+        .is_some_and(|pos| {
+            !back.secondary_clicked() && island.contains(pos) && crate::ui::bar_scale::layer_at(&ctx, pos) == Some(ui.layer_id())
+        });
     menu::context_menu_also(&back, p, on_button, |ui| system_menu(ui, p, panels, st, island, action));
     // the demo cannot right-click: the same menu where the pointer would be
     if only.is_none_or(|item| item == Item::Clock)
@@ -1144,8 +1197,7 @@ pub(super) fn system_tip(
                 tip.bottom() - 1.0
             };
             let bridge = Rect::from_two_pos(Pos2::new(tip.left(), island.center().y), Pos2::new(tip.right(), edge));
-            ctx.pointer_latest_pos()
-                .is_some_and(|pos| tip.contains(pos) || bridge.contains(pos))
+            crate::ui::bar_scale::pointer_latest(ctx).is_some_and(|pos| tip.contains(pos) || bridge.contains(pos))
         });
     let blocked = egui::Popup::is_any_open(ctx) || super::graphics::is_open(ctx);
     let open = if super::demo::get().tip {
@@ -1174,7 +1226,8 @@ pub(super) fn system_tip(
     let wanted = ctx
         .memory(|memory| memory.area_rect(id))
         .map_or(TIP_ROW * 14.0 + TIP_CURVE, |rect| rect.height());
-    let (anchor_y, above, _) = crate::ui::widgets::popup_vertical(ctx.content_rect(), island, wanted, MARGIN);
+    let (anchor_y, above, _) = crate::ui::widgets::popup_vertical(crate::ui::bar_scale::screen(ctx), island, wanted, MARGIN);
+    crate::ui::bar_scale::mark_local(ctx, egui::LayerId::new(egui::Order::Foreground, id));
     egui::Area::new(id)
         .order(egui::Order::Foreground)
         .pivot(if above {
@@ -1183,7 +1236,7 @@ pub(super) fn system_tip(
             egui::Align2::RIGHT_TOP
         })
         .fixed_pos(Pos2::new(island.right(), anchor_y))
-        .constrain(true)
+        .constrain_to(crate::ui::bar_scale::screen(ctx))
         .fade_in(false)
         .show(ctx, |ui| {
             egui::Frame::new()
@@ -1410,6 +1463,7 @@ pub(crate) mod tests {
             parcel_icons: Vec::new(),
             local_env: false,
             env_keys: Default::default(),
+            toggles: Default::default(),
             double_click: Default::default(),
             quickjump: false,
             friends_only: false,
@@ -1466,6 +1520,7 @@ pub(crate) mod tests {
             render_type_keys: Default::default(),
             ui_feature_keys: Default::default(),
             conversation_thumbnails: 0,
+            conversation_thumbnails_scroll: false,
         }
     }
 

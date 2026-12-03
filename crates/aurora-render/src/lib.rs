@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lldrawpoolwaterexclusion.cpp, newview/lldrawpoolwaterexclusion.h
+//     Copyright (C) 2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora Viewer renderer: wgpu on Vulkan (Metal on macOS), bindless textures,
 //! sub-allocated geometry and multi-draw-indirect submission.
 //!
@@ -57,7 +68,7 @@ pub fn dlss_fg_wanted(setting: bool) -> bool {
 }
 pub use device_lost::{
     GPU_WORK_NONE, GPU_WORK_VERDICTS, in_guarded_drop, in_guarded_poll, in_guarded_start, in_guarded_ui_upload, is_drop_loss_panic,
-    is_loss_panic, is_start_loss_panic, loss_details, start_guarded,
+    is_loss_panic, is_poll_loss_panic, is_start_loss_panic, loss_details, start_guarded,
 };
 mod dof;
 mod drawn_pick;
@@ -67,6 +78,8 @@ mod film_readback;
 mod fit_clip;
 pub use fit_clip::FitClipParams;
 mod fog;
+mod frame_gen;
+mod frame_gen_present;
 pub mod frame_priority;
 mod fsr;
 pub mod gi;
@@ -77,6 +90,8 @@ mod helpers;
 mod histogram;
 pub mod hud;
 mod label_depth;
+#[cfg(test)]
+mod light_skip_tests;
 pub mod light_tiles;
 pub mod look_thumbs;
 pub mod looks;
@@ -116,6 +131,7 @@ mod rt_light_changes;
 mod rt_shadows;
 pub mod second_view;
 mod selection;
+pub mod shader_reload;
 pub mod shadow_cull;
 mod shadow_merge;
 mod shutter;
@@ -193,7 +209,7 @@ pub use outside::{OutsideEvent, OutsideFrame, same_picture};
 /// (`RenderSettings::dlss_rr`) to clean up: Preferences says so when it is
 /// chosen and ready.
 pub use renderer::rr_untraced as dlss_rr_untraced;
-pub use renderer::{CASCADES, RenderError};
+pub use renderer::{CASCADES, RenderError, eye_view_proj};
 
 /// DLSS frame generation can be chosen: Streamline, started on the
 /// device, supports it (Linux's sl-ngx with frame generation, Windows'
@@ -219,6 +235,31 @@ pub fn dlss_fg_at_start(setting: bool) {
 pub fn dlss_fg_restart(setting: bool) -> bool {
     dlss::fg_restart(setting)
 }
+/// NVIDIA Reflex as it is asked for, for the setting given
+/// (`RenderSettings::dlss_reflex`): `AURORA_DLSS_REFLEX` wins over it, so
+/// that Preferences shows what runs. Frame generation raises it to On
+/// ([`DlssReflex::with_fg`]).
+pub fn dlss_reflex_wanted(setting: DlssReflex) -> DlssReflex {
+    dlss::reflex_wanted(setting)
+}
+/// Reflex can run, and its setting take effect, in this start: Windows'
+/// Streamline with Reflex loaded and supported; on Linux, a device whose
+/// sl-ngx presenter has `VK_NV_low_latency2` (whether the presenter runs
+/// now is `dlss_fg_status` and `dlss_reflex_alone`) (dlss.rs).
+pub fn dlss_reflex_ready() -> bool {
+    dlss::reflex_ready()
+}
+/// The Reflex setting as the renderer is about to be made (before
+/// `Renderer::new`): on Windows, Streamline loads Reflex at its start only
+/// when it, or frame generation, is wanted then.
+pub fn dlss_reflex_at_start(setting: DlssReflex) {
+    dlss::set_reflex_at_start(setting);
+}
+/// The Reflex setting `setting` takes effect only after a restart: on
+/// Windows, Streamline started without Reflex loaded.
+pub fn dlss_reflex_restart(setting: DlssReflex) -> bool {
+    dlss::reflex_restart(setting)
+}
 /// DLSS frame generation runs in the window, under Fifo: the frame cap
 /// stands aside (dlss_fg.rs; Linux only, Windows' Streamline paces its
 /// own presents).
@@ -227,7 +268,8 @@ pub use dlss_fg::running as dlss_fg_running;
 /// what shows its frames, Reflex, frames shown per frame drawn and both
 /// rates (dlss_fg.rs), for Preferences.
 pub use dlss_fg::{
-    FgHeld as DlssFgHeld, FgRefusal as DlssFgRefusal, FgShown as DlssFgShown, FgStatus as DlssFgStatus, status as dlss_fg_status,
+    FgHeld as DlssFgHeld, FgRefusal as DlssFgRefusal, FgShown as DlssFgShown, FgStatus as DlssFgStatus, ReflexAlone as DlssReflexAlone,
+    reflex_alone as dlss_reflex_alone, status as dlss_fg_status,
 };
 
 /// The DLSS folder's sl-ngx against this viewer's (Linux; dlss.rs): one
@@ -292,7 +334,7 @@ pub use textures::{MASK_CUTOFF, MipLevel, alpha_coverage, build_mips, build_mips
 pub use types::*;
 pub use ui_blur::{blurred_backdrop, set_ui_blur};
 pub use ui_frame::{EguiFrame, EguiHandOver, vr_hint_marker};
-pub use ui_glass::{glass_diamond, glass_panel, glass_panel_faded, glass_region};
+pub use ui_glass::{glass_diamond, glass_panel, glass_panel_faded, glass_region, scale_glass_radius};
 pub use ui_world::end_world_labels;
 pub use upload::{StagedMesh, StagedTexture, StagingPool, TexelFormat};
 
@@ -313,21 +355,25 @@ pub(crate) const COMMON_SHADER: &str = concat!(
     include_str!("shaders/water_spectrum.wgsl")
 );
 
-/// Offline material iteration only. Normal viewers always use their baked shaders.
+/// The baked shader, or its files read from the source checkout: in the
+/// offline demo with `AURORA_DEMO_WATER_SHADERS=1` (material iteration),
+/// and in a development build that reloads its shaders (shader_reload.rs).
+/// Normal viewers always use their baked shaders.
 pub(crate) fn water_shader_source(files: &[&str], baked: &'static str) -> std::borrow::Cow<'static, str> {
-    if std::env::var_os("AURORA_DEMO").is_none() || std::env::var("AURORA_DEMO_WATER_SHADERS").as_deref() != Ok("1") {
+    let demo = std::env::var_os("AURORA_DEMO").is_some() && std::env::var("AURORA_DEMO_WATER_SHADERS").as_deref() == Ok("1");
+    let reload = files.iter().all(|f| shader_reload::reloadable(f)) && shader_reload::active();
+    if !demo && !reload {
         return baked.into();
     }
-    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/shaders");
     let mut source = String::new();
     for file in files {
-        match std::fs::read_to_string(directory.join(file)) {
+        match shader_reload::read(file) {
             Ok(text) => {
                 source.push_str(&text);
                 source.push('\n');
             }
             Err(error) => {
-                log::warn!("offline water shader {file}: {error}; using baked source");
+                log::warn!("shader from the checkout {file}: {error}; using baked source");
                 return baked.into();
             }
         }
@@ -355,6 +401,22 @@ pub(crate) fn object_shader_source(features: wgpu::Features) -> String {
             .replace("@early_depth_test(force)", "")
             .replace("@early_depth_test(less_equal)", "")
     }
+}
+
+const SSAO_SHADER: &str = concat!(include_str!("shaders/ssao_kernel.wgsl"), include_str!("shaders/ssao.wgsl"));
+
+/// Whether FSR frame generation is on at the renderer's start
+/// (`RenderSettings::fsr_fg`): the Vulkan device then takes a second queue
+/// for its presents (frame_gen_present.rs). Set before `Renderer::new`.
+pub fn set_fsr_fg_wanted(on: bool) {
+    frame_gen_present::set_wanted(on);
+}
+
+/// FSR frame generation's frames shown and drawn a second, over the last
+/// second, while it shows frames (frame_gen_present.rs); the counters of
+/// the interface read it as DLSS frame generation's (`dlss_fg_status`).
+pub fn fsr_fg_rates() -> Option<(f32, f32)> {
+    frame_gen_present::rates()
 }
 
 #[cfg(test)]
@@ -1279,9 +1341,105 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         }
     }
 
+    /// The trimmed lines of WGSL function `name` in `src`.
+    fn fn_lines<'a>(src: &'a str, name: &str) -> Vec<&'a str> {
+        let start = src.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("fn {name} not found"));
+        let body = &src[start..];
+        let end = body.find("\n}").unwrap_or(body.len());
+        body[..end].lines().map(str::trim).collect()
+    }
+
+    fn has_line(lines: &[&str], line: &str, what: &str) {
+        assert!(lines.contains(&line), "{what}: `{line}` not found in\n{}", lines.join("\n"));
+    }
+
+    /// Without MSAA the masked faces of scene pass A pass only the surface
+    /// the depth prepass kept (`Equal`, renderer.rs `MaskDepth`): a texel
+    /// the prepass drops is not drawn at all. So the prepass must keep
+    /// exactly the texels `fs_mask` keeps: the same alpha (texture alpha
+    /// times face alpha, the face alpha alone for an emissive mask), the
+    /// same test against the cutoff, the same texture coordinates. If this
+    /// fails, a change reached one side only: change `prepass_mask_alpha`
+    /// with `eval_material` (or `mask_color`), then update this test.
+    #[test]
+    fn prepass_keeps_the_masked_texels_the_scene_pass_draws() {
+        let src = include_str!("shaders/object.wgsl");
+        // the scene pass: alpha of the material, tested against the cutoff
+        let material = fn_lines(src, "eval_material_base");
+        has_line(&material, "let base_s = sample_tex(rec.tex.x, in.uv);", "eval_material base texel");
+        has_line(
+            &material,
+            "m.color = vec4<f32>(srgb_to_linear(base_s.rgb), base_s.a) * rec.base_color;",
+            "eval_material PBR alpha",
+        );
+        has_line(
+            &material,
+            "m.color = vec4<f32>(srgb_to_linear(base_s.rgb * rec.base_color.rgb), base_s.a * rec.base_color.a);",
+            "eval_material legacy alpha",
+        );
+        has_line(
+            &material,
+            "if ((rec.flags.x & FLAG_EMISSIVE_MASK) != 0u) {",
+            "eval_material emissive mask",
+        );
+        has_line(&material, "m.color.a = rec.base_color.a;", "eval_material emissive mask alpha");
+        let color_assignments: Vec<_> = material.iter().filter(|l| l.starts_with("m.color")).collect();
+        assert_eq!(
+            color_assignments.len(),
+            3,
+            "eval_material sets the colour elsewhere: {color_assignments:?}"
+        );
+        let snow = fn_lines(src, "avatar_snow_on");
+        assert!(
+            snow.iter().filter(|l| l.starts_with("m.color")).all(|l| l.ends_with("m.color.a);")),
+            "the snow must keep the material's alpha: {snow:?}"
+        );
+        // (fs_mask_g is the scene pass's shader when the G-buffer is drawn)
+        for entry in ["fs_mask", "fs_mask_g"] {
+            let lines = fn_lines(src, entry);
+            has_line(&lines, "let m = eval_material(in, front);", entry);
+            has_line(&lines, "let alpha = mask_color(rec, m.color).a;", entry);
+        }
+        let mask = fn_lines(src, "mask_color");
+        has_line(&mask, "let cutoff = rec.params.w;", "mask_color cutoff");
+        has_line(&mask, "if (cutoff <= 0.0) {", "mask_color cutoff 0 keeps the face");
+        has_line(&mask, "if (c.a < cutoff) {", "mask_color test");
+        // the prepass: the same alpha, the same test
+        let alpha = fn_lines(src, "prepass_mask_alpha");
+        has_line(&alpha, "let t = sample_tex(rec.tex.x, uv).a;", "prepass_mask_alpha texel");
+        has_line(
+            &alpha,
+            "return select(t, 1.0, (rec.flags.x & FLAG_EMISSIVE_MASK) != 0u) * rec.base_color.a;",
+            "prepass_mask_alpha rule",
+        );
+        for entry in ["fs_depth_mask", "fs_depth_mask_normal"] {
+            let lines = fn_lines(src, entry);
+            has_line(&lines, "let a = prepass_mask_alpha(rec, in.uv);", entry);
+            has_line(&lines, "if (a < rec.params.w) {", entry);
+        }
+        // the same texture coordinates: vs_main (the plain mask prepass and
+        // the scene pass) and diffuse_uv (vs_depth_mask_normal) agree on a
+        // PBR face, animated or not, through te_uv / pbr_uv
+        has_line(
+            &fn_lines(src, "vs_depth_mask_normal"),
+            "out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw);",
+            "vs_depth_mask_normal uv",
+        );
+        let vs_main = fn_lines(src, "vs_main");
+        has_line(&vs_main, "st = tex_anim_st(st, rec, frame.anim_clock.zw);", "vs_main animation");
+        has_line(&vs_main, "out.uv = vec2<f32>(st.x, 1.0 - st.y);", "vs_main animated legacy uv");
+        has_line(&vs_main, "out.uv = te_uv(st, rec);", "vs_main uv");
+        let diffuse = fn_lines(src, "diffuse_uv");
+        has_line(&diffuse, "let a = tex_anim_st(st, rec, clock);", "diffuse_uv animation");
+        has_line(&diffuse, "return vec2<f32>(a.x, 1.0 - a.y);", "diffuse_uv animated legacy uv");
+        has_line(&diffuse, "return pbr_uv(a, rec.uv_st, rec.params.x);", "diffuse_uv animated PBR uv");
+        has_line(&diffuse, "return te_uv(st, rec);", "diffuse_uv still uv");
+        has_line(&fn_lines(src, "te_uv"), "return pbr_uv(uv, rec.uv_st, rec.params.x);", "te_uv PBR");
+    }
+
     #[test]
     fn ssao_shader_is_valid() {
-        validate(include_str!("shaders/ssao.wgsl"));
+        validate(crate::SSAO_SHADER);
     }
 
     #[test]

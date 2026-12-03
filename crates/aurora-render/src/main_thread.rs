@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewerstats.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The renderer as the scene sees it: the main thread's half.
 //!
 //! Who owns what:
@@ -368,6 +379,9 @@ pub struct Renderer {
     pub thumbnail_request: Option<u64>,
     /// The small pictures made, until the caller takes them.
     pub thumbnails: Vec<crate::Thumbnail>,
+    /// Slots whose texture writes the render thread could not make, until
+    /// the caller takes them (`take_lost_textures`).
+    lost_textures: Vec<u32>,
     /// The second camera's view to draw after the next frame
     /// (second_view.rs); asked again every frame the window is open.
     pub second_view: Option<crate::second_view::SecondViewJob>,
@@ -641,6 +655,9 @@ impl Renderer {
             // (a frame rejected for a ray-tracing level never built: the
             // levels are made again, rt_levels.rs)
             crate::rt_levels::note_gpu_error(&text);
+            if matches!(e, wgpu::Error::OutOfMemory { .. }) {
+                crate::gpu_alloc::note_full();
+            }
             let line = throttle
                 .lock()
                 .ok()
@@ -767,6 +784,7 @@ impl Renderer {
         let backend = Backend::new(BackendInit {
             vr: vr.clone(),
             gpu_frames: gpu_frames.clone(),
+            small_mappable: mappable_mb.is_some_and(|mb| mb < crate::vram::SMALL_MAPPABLE_MB),
             device: device.clone(),
             queue,
             surface: Some(Arc::new(surface)),
@@ -904,6 +922,7 @@ impl Renderer {
             histogram: None,
             thumbnail_request: None,
             thumbnails: Vec::new(),
+            lost_textures: Vec::new(),
             second_view: None,
             lost,
             // one of the list for each renderer of the run (a recovery's
@@ -1228,6 +1247,13 @@ impl Renderer {
         self.gpu_cull && GpuCull::fits(&self.device, self.records.faces.len(), self.cull.objects.len())
     }
 
+    /// Whether build selection can draw the edges of the actual mesh triangles.
+    pub fn supports_selection_wireframe(&self) -> bool {
+        self.device
+            .features()
+            .intersects(wgpu::Features::POLYGON_MODE_LINE | wgpu::Features::SHADER_BARYCENTRICS)
+    }
+
     /// Supported MSAA sample counts (besides 1).
     pub fn msaa_supported(&self) -> &[u32] {
         &self.msaa_supported
@@ -1458,6 +1484,28 @@ impl Renderer {
         self.textures.write_region(&mut self.writes, slot, x, y, w, h, rgba)
     }
 
+    /// The texture slots whose texels were not written: video memory had
+    /// no staging buffer for a texture write (write_staging.rs). A texture
+    /// written over in place keeps its older texels. One the lost write
+    /// gave a new layer shows the loading placeholder again (or the
+    /// reserved texture it showed before) once the frame is answered: until
+    /// then, a frame or two, what an earlier texture left in the layer. Its
+    /// owner sends it again, through
+    /// `replace_texture` or as when it was made, after a wait (memory is
+    /// short). A slot freed or given to another texture since may be in the
+    /// list: sending that one again costs an upload, nothing more.
+    pub fn take_lost_textures(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.lost_textures)
+    }
+
+    /// A lost slot of the renderer's own (`take_lost_textures`): white, the
+    /// flat normal, the placeholders, the terrain ramp. They are written at
+    /// start-up, before anything else is on the GPU, and sent again here.
+    /// False for a slot of the viewer's.
+    pub fn send_texture_again(&mut self, slot: u32) -> bool {
+        self.textures.send_reserved_again(&mut self.writes, slot)
+    }
+
     pub fn free_texture(&mut self, slot: u32) {
         self.textures.free(slot);
     }
@@ -1515,6 +1563,14 @@ impl Renderer {
         }
         self.films_answered += r.films.len() as u64;
         self.films.append(&mut r.films);
+        // (before the owners send them again: a texture given a layer of
+        // its own by that frame shows the loading grey meanwhile, not what
+        // an earlier texture left in the layer)
+        let back = self.textures.lost_in_frame(r.index, &r.lost_textures);
+        if back > 0 {
+            log::debug!("{back} textures whose texels were not written show the loading placeholder until sent again");
+        }
+        crate::write_staging::merge_slots(&mut self.lost_textures, r.lost_textures.drain(..));
         self.last_stats = r.stats;
         self.rt_made = r.rt;
         self.fresh = true;
@@ -1754,6 +1810,7 @@ impl Renderer {
         if self.failed {
             // nobody replays any more
             self.writes.clear();
+            self.textures.writes_dropped();
             self.fail_picks();
             return stats;
         }
@@ -1761,6 +1818,7 @@ impl Renderer {
         // the memory of an earlier frame) takes its place
         let mut spent = self.spare.pop().unwrap_or_default();
         std::mem::swap(&mut self.writes, &mut spent.writes);
+        self.textures.writes_sent(self.frames);
         spent.lists.copy_from(lists);
         // a photo first: the other captures wait for the next frame (and
         // for the answer of a photo still on the GPU)
@@ -2005,12 +2063,13 @@ impl Renderer {
 
     /// Once a frame is handed over and the frame limiter has waited, last
     /// before the next frame reads its input, while DLSS frame generation
-    /// runs on sl-ngx's presenter (Linux): the presenter's pace, until it
-    /// has taken the last frame handed over for the window (dlss.rs
-    /// `present_pace`, counted in the profile's pace), then Reflex's
-    /// sleep, with Reflex (dlss.rs `reflex_sleep`); by Streamline
-    /// (Windows): Reflex's sleep. The time it took; nothing without them,
-    /// on a lost device, or while the render thread holds a frame.
+    /// or Reflex alone runs on sl-ngx's presenter (Linux): the presenter's
+    /// pace, until it has taken the last frame handed over for the window
+    /// (dlss.rs `present_pace`, counted in the profile's pace), then
+    /// Reflex's sleep, with Reflex (dlss.rs `reflex_sleep`); by Streamline
+    /// (Windows, frame generation or Reflex alone): Reflex's sleep. The
+    /// time it took; nothing without them, on a lost device, or while the
+    /// render thread holds a frame.
     pub fn reflex_sleep(&mut self) -> Duration {
         self.present_paced = Duration::ZERO;
         #[cfg(all(feature = "dlss", target_os = "linux"))]
@@ -2367,10 +2426,8 @@ fn open_device(
         "G-buffer at High precision: {}",
         if gbuf_wide { "16 normalized bits" } else { "16-bit floats" }
     );
-    // debug wireframe
-    if afeat.contains(wgpu::Features::POLYGON_MODE_LINE) {
-        features |= wgpu::Features::POLYGON_MODE_LINE;
-    }
+    // Debug wireframe and depth-tested edges of selected triangles.
+    features |= afeat & (wgpu::Features::POLYGON_MODE_LINE | wgpu::Features::SHADER_BARYCENTRICS);
     // Keep the actual water triangles across the near plane. The portable
     // shader path restores their real depth when hardware clamp is absent.
     let portable_water =
@@ -2443,13 +2500,25 @@ fn open_device(
     // A driver that lists ray queries and does not open with them keeps its
     // card: the device is opened without, and ray tracing is not offered.
     let asked = features;
-    let mut request = || match pollster::block_on(adapter.request_device(&descriptor(features))) {
+    // (frame generation opens Vulkan with a second queue for its presents,
+    // frame_gen_present.rs; a driver that refuses it opens as usual, and
+    // frame generation then presents on wgpu's queue)
+    crate::frame_gen_present::device_opening();
+    let open = |features: wgpu::Features| {
+        match crate::frame_gen_present::open_with_present_queue(adapter, &descriptor(features)) {
+            Some(Ok(opened)) => return Ok(opened),
+            Some(Err(e)) => log::warn!("frame gen: the device does not open with a second queue ({e}): opened with one"),
+            None => {}
+        }
+        pollster::block_on(adapter.request_device(&descriptor(features))).map_err(|e| e.to_string())
+    };
+    let mut request = || match open(features) {
         Err(e) if features.contains(crate::rt_shadows::FEATURES) => {
             log::warn!("the GPU device does not open with ray queries ({e}): opened without them, no ray tracing");
             features.remove(crate::rt_shadows::FEATURES);
-            pollster::block_on(adapter.request_device(&descriptor(features))).map_err(|e| RenderError::Device(e.to_string()))
+            open(features).map_err(RenderError::Device)
         }
-        opened => opened.map_err(|e| RenderError::Device(e.to_string())),
+        opened => opened.map_err(RenderError::Device),
     };
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     let (device, queue) = if let Some(xr) = xr {

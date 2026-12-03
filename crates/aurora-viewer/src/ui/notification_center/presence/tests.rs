@@ -182,6 +182,7 @@ fn status(classic: bool) -> StatusInfo<'static> {
         parcel_icons: Vec::new(),
         local_env: false,
         env_keys: Default::default(),
+        toggles: Default::default(),
         double_click: Default::default(),
         quickjump: false,
         friends_only: false,
@@ -238,6 +239,7 @@ fn status(classic: bool) -> StatusInfo<'static> {
         render_type_keys: Default::default(),
         ui_feature_keys: Default::default(),
         conversation_thumbnails: 0,
+        conversation_thumbnails_scroll: false,
     }
 }
 
