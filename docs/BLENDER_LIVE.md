@@ -1128,7 +1128,8 @@ instead of the add-on's `AURBLD2\n`, and never sends the secret. The key is the
 session secret the preview already writes to `blender-live/<port>.token`
 (see above; the 64 hex characters after the first line are 32 bytes), so
 there is one key file for the add-on and for pose tools. The `hello` of a pose
-session lists `auth`, `auth-mutual`, `pose-bvh` and `pose`, and carries
+session lists `auth`, `auth-mutual`, `pose-bvh`, `pose`, `pose-read` and
+`anim`, and carries
 `challenge`, 32 random bytes in hex. The token file is removed when LiveMesh
 stops.
 
@@ -1160,6 +1161,29 @@ Each gets one JSON line back: `{"ok":true}` or `{"ok":false,"error":"..."}`.
   rotation maps to it by applying the channels in their order (each new axis
   multiplied on the right), then turning BVH axes into SL axes: vector part
   (x, y, z) becomes (z, x, y).
+
+- `{"type":"pose-get"}` (`pose-read`), only after `auth`: the tool asks for
+  the pose the user made in the Poser on their own avatar. The answer is
+  `{"ok":true,"bvh":"<BVH text>"}`, exactly what the Poser's BVH export
+  writes (`Session::authored`, then `poser/bvh.rs`, pelvis unlocked): a
+  neutral frame, then the pose twice. Like the Poser's Save it holds the
+  user's changes on the rest skeleton only, never the rotations of an
+  animation the Poser captured, so someone else's animation does not leave
+  through it (creators' permissions). Without an open Poser on the user's
+  avatar the answer is an error. The socket thread waits up to 3 seconds for
+  the frame's answer.
+- `{"type":"anim","bvh":"<BVH text>","loop":true,"loop_in":<s>,"loop_out":<s>}`
+  (`anim`), only after `auth`: a whole animation, read like an upload
+  (`parse_bvh`: frame 0 is the reference, 60 seconds at most), up to 16 MiB.
+  The viewer plays it on the user's own avatar as a local preview, visible to
+  the user only, the way the upload window's preview plays (`World::
+  preview_animation`, LLPreviewAnim::play locally); nothing reaches the
+  region. The Poser closes first: it holds the avatar still while it edits.
+  `{"type":"anim-play","time":<s>,"playing":<bool>}` sets where it stands,
+  in seconds from its start, and whether it runs; `{"type":"anim-stop"}`
+  ends it. It also ends when the tool's connection closes or the preview
+  stops. The loop points are seconds within the animation; one past its end
+  is cut to its length.
 
 A viewer started without the skeleton, or one that cannot write the token
 file, offers meshes only and answers a pose session with an error.

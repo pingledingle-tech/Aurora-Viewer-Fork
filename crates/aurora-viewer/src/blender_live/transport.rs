@@ -81,6 +81,9 @@ pub(super) fn start_listener_with(
                     worker.status.lock().shape_apply_capable = false;
                     worker.status.lock().import_capable = false;
                     worker.status.lock().pose_client = None;
+                    // a tool that goes away leaves no animation playing
+                    worker.push_link_anim(super::LinkAnim::Stop);
+                    worker.pose_request.store(false, Ordering::Release);
                     worker.import_request.lock().take();
                     worker.import_expected.lock().take();
                     worker.shape.lock().take();
@@ -267,7 +270,7 @@ fn serve_pose(stream: &mut TcpStream, shared: &Shared, pose: Option<&super::pose
     let challenge = super::pose::random_bytes();
     let hello = serde_json::json!({
         "protocol": protocol::VERSION,
-        "features": ["auth", "auth-mutual", "pose-bvh", "pose"],
+        "features": ["auth", "auth-mutual", "pose-bvh", "pose", "pose-read", "anim"],
         "challenge": super::pose::hex(&challenge),
     });
     writeln!(stream, "{hello}")?;
@@ -280,11 +283,22 @@ fn serve_pose(stream: &mut TcpStream, shared: &Shared, pose: Option<&super::pose
             reply(stream, shared, serde_json::json!({"ok": true}))?;
             continue;
         }
-        if len > super::pose::MAX_MESSAGE {
+        // only a tool that proved the key may send a whole animation
+        let limit = if authenticated {
+            super::pose::MAX_ANIM_MESSAGE
+        } else {
+            super::pose::MAX_MESSAGE
+        };
+        if len > limit {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let mut bytes = vec![0; len];
-        read(stream, &mut bytes, shared, Duration::from_secs(5))?;
+        read(
+            stream,
+            &mut bytes,
+            shared,
+            Duration::from_secs(if len > super::pose::MAX_MESSAGE { 30 } else { 5 }),
+        )?;
         let unauthorized = |stream: &mut TcpStream| -> io::Result<()> {
             reply(stream, shared, serde_json::json!({"ok": false, "error": "unauthorized"}))?;
             Err(io::ErrorKind::PermissionDenied.into())
@@ -334,11 +348,62 @@ fn serve_pose(stream: &mut TcpStream, shared: &Shared, pose: Option<&super::pose
                     Err(error) => reply(stream, shared, serde_json::json!({"ok": false, "error": error}))?,
                 }
             }
+            Some(Ok(super::pose::Message::PoseGet)) => {
+                let answer = ask_pose(shared, ctx);
+                reply(
+                    stream,
+                    shared,
+                    match answer {
+                        Ok(bvh) => serde_json::json!({"ok": true, "bvh": bvh}),
+                        Err(error) => serde_json::json!({"ok": false, "error": error}),
+                    },
+                )?;
+            }
+            Some(Ok(super::pose::Message::Anim {
+                bvh,
+                looping,
+                loop_in,
+                loop_out,
+            })) => match super::pose::decode_anim(&bvh, &pose.skeleton, looping, loop_in, loop_out) {
+                Ok(animation) => {
+                    shared.push_link_anim(super::LinkAnim::Load(animation));
+                    reply(stream, shared, serde_json::json!({"ok": true}))?;
+                }
+                Err(error) => reply(stream, shared, serde_json::json!({"ok": false, "error": error}))?,
+            },
+            Some(Ok(super::pose::Message::AnimPlay { time, playing })) => {
+                shared.push_link_anim(super::LinkAnim::Play { time, playing });
+                reply(stream, shared, serde_json::json!({"ok": true}))?;
+            }
+            Some(Ok(super::pose::Message::AnimStop)) => {
+                shared.push_link_anim(super::LinkAnim::Stop);
+                reply(stream, shared, serde_json::json!({"ok": true}))?;
+            }
             Some(Err(error)) => reply(stream, shared, serde_json::json!({"ok": false, "error": error}))?,
         }
         ctx.request_repaint();
     }
     Ok(())
+}
+
+/// How long a `pose-get` waits for the frame's answer.
+const POSE_ANSWER_WAIT: Duration = Duration::from_secs(3);
+
+/// Asks the frame for the Poser's pose (`pose-get`) and waits for its
+/// answer: the Poser's own BVH export, or why there is none.
+fn ask_pose(shared: &Shared, ctx: &egui::Context) -> Result<String, String> {
+    shared.pose_answer.lock().take();
+    shared.pose_request.store(true, Ordering::Release);
+    ctx.request_repaint();
+    let start = std::time::Instant::now();
+    while start.elapsed() < POSE_ANSWER_WAIT && !shared.stop.load(Ordering::Acquire) {
+        if let Some(answer) = shared.pose_answer.lock().take() {
+            return answer;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    shared.pose_request.store(false, Ordering::Release);
+    Err(aurora_i18n::tr!("blender-live-pose-read-timeout").into())
 }
 
 /// Prepares a snapshot, its images staged on the GPU, and leaves it to the
