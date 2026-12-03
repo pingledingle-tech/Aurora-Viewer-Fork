@@ -362,6 +362,13 @@ impl App {
         {
             self.blender_live.keep_pose(animation);
         }
+        // `pose-get`: the Poser's own export of the user's pose (creators'
+        // permissions: never a captured animation, `link_pose_bvh`)
+        if self.blender_live.take_pose_request() {
+            let answer = self.ik_editor.link_pose_bvh(&self.world);
+            self.blender_live.answer_pose(answer);
+        }
+        self.link_animation();
         // `fit-lab-sit-stand`: the mannequins sat on the ground stand up
         if self.demo && self.frame_count == 520 && std::env::var("AURORA_DEMO_BLENDER_LIVE").is_ok_and(|mode| mode == "fit-lab-sit-stand") {
             self.blender_live.fit.motion = crate::world::mannequins::Motion::Stand;
@@ -805,3 +812,66 @@ impl App {
         );
     }
 }
+
+impl App {
+    /// A whole animation from a pose tool (blender_live/pose.rs, `anim`):
+    /// played on the user's own avatar as a local preview, like the upload
+    /// window's preview (LLPreviewAnim::play locally), visible to the user
+    /// only; its clock follows the tool's timeline (`anim-play`).
+    fn link_animation(&mut self) {
+        use crate::blender_live::{LinkAnim, LinkPlayback};
+        let now = std::time::Instant::now();
+        for command in self.blender_live.take_link_anim() {
+            match command {
+                LinkAnim::Load(animation) => {
+                    self.stop_link_animation();
+                    // the Poser holds the avatar still while it edits, and the
+                    // preview clock is not read then: the animation takes over
+                    self.ik_editor.stop_editing();
+                    let (duration, looping) = (animation.duration, animation.looping);
+                    let bound = Arc::new(crate::scene::anim::BoundAnim::bind(animation, &self.world.avatar_lib.rig));
+                    self.scene.anims.insert(LINK_ANIMATION, bound);
+                    self.world.preview_animation(LINK_ANIMATION, true);
+                    self.blender_live.link_playback = Some(LinkPlayback {
+                        id: LINK_ANIMATION,
+                        epoch: now,
+                        offset: 0.0,
+                        since: now,
+                        playing: false,
+                        duration,
+                        looping,
+                    });
+                }
+                LinkAnim::Play { time, playing } => {
+                    if let Some(playback) = &mut self.blender_live.link_playback {
+                        playback.offset = time;
+                        playback.since = now;
+                        playback.playing = playing;
+                    }
+                }
+                LinkAnim::Stop => self.stop_link_animation(),
+            }
+        }
+        if let Some(playback) = self.blender_live.link_playback {
+            let position = playback.position(now);
+            self.world.set_animation_preview_clock(
+                playback.id,
+                playback.epoch,
+                playback.epoch + std::time::Duration::from_secs_f32(position),
+            );
+        }
+    }
+
+    fn stop_link_animation(&mut self) {
+        if let Some(playback) = self.blender_live.link_playback.take() {
+            self.world.preview_animation(playback.id, false);
+            if let Some(bound) = self.scene.anims.remove_local(&playback.id) {
+                self.scene.jobs.discard(bound);
+            }
+        }
+    }
+}
+
+/// The local id of the animation a pose tool plays (never an asset id: it
+/// is made up here and reaches no simulator).
+const LINK_ANIMATION: uuid::Uuid = uuid::Uuid::from_u128(0x7a1e_5e9d_4c0b_4f2e_9d61_a3c5_1b7f_0e42);

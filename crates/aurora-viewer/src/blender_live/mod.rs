@@ -88,6 +88,69 @@ pub(crate) struct Shared {
     pub pose: Mutex<Option<aurora_assets::Animation>>,
     /// Set when a pose tool authenticates; taken by the frame for the notice.
     pub pose_notice: AtomicBool,
+    /// A pose tool asked for the Poser's pose (`pose-get`); the frame
+    /// answers in `pose_answer` (the Poser's BVH export, or why not).
+    pub pose_request: AtomicBool,
+    pub pose_answer: Mutex<Option<Result<String, String>>>,
+    /// Whole animations from a pose tool and where they stand (`anim`,
+    /// `anim-play`, `anim-stop`), oldest first, for the frame.
+    pub link_anim: Mutex<std::collections::VecDeque<LinkAnim>>,
+}
+
+/// What a pose tool asks of a whole animation (`pose.rs`, `anim`).
+#[derive(Debug)]
+pub enum LinkAnim {
+    /// Play this animation on the avatar, as a local preview.
+    Load(aurora_assets::Animation),
+    /// The tool's timeline: seconds from the start, running or held.
+    Play { time: f32, playing: bool },
+    /// End it: single poses take over again.
+    Stop,
+}
+
+/// At most this many animation commands wait for the frame; a burst of
+/// `anim-play` past it drops the oldest ones, never a `Load` or a `Stop`.
+const MAX_LINK_ANIM: usize = 16;
+
+impl Shared {
+    pub(crate) fn push_link_anim(&self, command: LinkAnim) {
+        let mut queue = self.link_anim.lock();
+        if queue.len() >= MAX_LINK_ANIM
+            && let Some(at) = queue.iter().position(|c| matches!(c, LinkAnim::Play { .. }))
+        {
+            queue.remove(at);
+        }
+        queue.push_back(command);
+    }
+}
+
+/// The whole animation a pose tool plays on the avatar (`LinkAnim`): the
+/// local preview's id and its clock.
+#[derive(Clone, Copy, Debug)]
+pub struct LinkPlayback {
+    pub id: Uuid,
+    /// The preview's epoch: its time 0.
+    pub epoch: std::time::Instant,
+    /// Seconds from the start at `since`, and whether it runs from there.
+    pub offset: f32,
+    pub since: std::time::Instant,
+    pub playing: bool,
+    pub duration: f32,
+    pub looping: bool,
+}
+
+impl LinkPlayback {
+    /// Seconds from the start now. A loop wraps in the motion itself; a
+    /// one-shot holds its last frame.
+    pub fn position(&self, now: std::time::Instant) -> f32 {
+        let run = if self.playing {
+            now.saturating_duration_since(self.since).as_secs_f32()
+        } else {
+            0.0
+        };
+        let position = self.offset + run;
+        if self.looping { position } else { position.min(self.duration) }
+    }
 }
 
 struct Server {
@@ -145,6 +208,11 @@ pub struct Live {
     pub placement_dirty: HashSet<Uuid>,
     /// A live pose waiting for the poser to have a session for the agent.
     pub pose_pending: Option<aurora_assets::Animation>,
+    /// The whole animation a pose tool plays on the avatar, if any.
+    pub link_playback: Option<LinkPlayback>,
+    /// Animation commands of this side (the preview stopped): handed to the
+    /// frame with the tool's.
+    link_local: Vec<LinkAnim>,
     /// The Avatar tab's elbow and knee bend, while the preview runs.
     pub bend: crate::scene::anim::PreviewBend,
     /// The Avatar tab's Fit lab (`fit_lab.rs`).
@@ -214,6 +282,8 @@ impl Default for Live {
             attach_choices: Vec::new(),
             placement_dirty: HashSet::new(),
             pose_pending: None,
+            link_playback: None,
+            link_local: Vec::new(),
             bend: Default::default(),
             fit: Default::default(),
             changed: HashMap::new(),
@@ -497,6 +567,30 @@ impl Live {
         self.pose_pending = Some(animation);
     }
 
+    /// A pose tool asked for the Poser's pose (`pose-get`), once.
+    pub fn take_pose_request(&self) -> bool {
+        self.server
+            .as_ref()
+            .is_some_and(|server| server.shared.pose_request.swap(false, Ordering::AcqRel))
+    }
+
+    /// The answer to `pose-get`: the Poser's BVH export, or why not.
+    pub fn answer_pose(&self, answer: Result<String, String>) {
+        if let Some(server) = &self.server {
+            *server.shared.pose_answer.lock() = Some(answer);
+        }
+    }
+
+    /// The animation commands of the pose tool since the last frame, and a
+    /// `Stop` when the preview itself stopped.
+    pub fn take_link_anim(&mut self) -> Vec<LinkAnim> {
+        let mut commands = std::mem::take(&mut self.link_local);
+        if let Some(server) = &self.server {
+            commands.extend(server.shared.link_anim.lock().drain(..));
+        }
+        commands
+    }
+
     /// The name of a pose tool that has just authenticated, once.
     pub fn take_pose_client(&self) -> Option<String> {
         let shared = &self.server.as_ref()?.shared;
@@ -517,6 +611,7 @@ impl Live {
         self.start_requested = false;
         self.stop_server();
         self.pose_pending = None;
+        self.link_local.push(LinkAnim::Stop);
         self.clear = true;
     }
 

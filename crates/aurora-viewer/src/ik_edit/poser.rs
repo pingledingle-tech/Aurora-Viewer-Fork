@@ -692,6 +692,27 @@ impl Editor {
         self.refresh = true;
         Ok(())
     }
+    /// The pose a live-pose tool asks back (`pose-get`, blender_live/pose.rs):
+    /// what the Poser's own BVH export writes for the user's avatar, the
+    /// user's changes on the rest skeleton (`Session::authored`, then
+    /// `bvh::encode`). A captured animation never leaves through it: the same
+    /// rule as Save (FSPoserAnimator::getJointExportRotation,
+    /// indra/newview/fsposeranimator.cpp), so a pose the tool sent and the
+    /// user then adjusted comes back whole, and someone else's animation
+    /// playing under it does not.
+    pub fn link_pose_bvh(&self, world: &World) -> Result<String, String> {
+        let no_poser = || aurora_i18n::tr!("blender-live-pose-read-no-poser").to_string();
+        if !self.poser.active {
+            return Err(no_poser());
+        }
+        let session = self.poser.sessions.get(&world.agent_id).ok_or_else(no_poser)?;
+        let frame = Frame::subject(world, world.agent_id).ok_or_else(no_poser)?;
+        let rig = &world.avatar_lib.rig;
+        let authored = session
+            .authored(rig, frame.model)
+            .ok_or_else(|| aurora_i18n::tr!("anim-edit-invalid").to_string())?;
+        bvh::encode(rig, &authored, self.poser.unlock_pelvis)
+    }
     fn poser_transform(&mut self, rig: &Rig, frame: &Frame, position: Vec3, rotation: Quat, rotated: bool) {
         let Some(bone) = self.selected else { return };
         let (scale, q, p) = rig.parent[bone].map_or((rig.parent_scale[bone], Quat::IDENTITY, Vec3::ZERO), |parent| {

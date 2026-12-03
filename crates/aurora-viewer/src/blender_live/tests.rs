@@ -2095,3 +2095,227 @@ fn blender_live_placement_changes_are_undone_with_their_prims_and_states() {
     live.stop();
     assert!(live.undo.is_none());
 }
+
+#[test]
+fn live_pose_read_and_whole_animations_are_parsed() {
+    assert_eq!(pose::parse(br#"{"type":"pose-get"}"#), Some(Ok(pose::Message::PoseGet)));
+    assert_eq!(pose::parse(br#"{"type":"anim-stop"}"#), Some(Ok(pose::Message::AnimStop)));
+    assert_eq!(
+        pose::parse(br#"{"type":"anim","bvh":"HIERARCHY","loop":true,"loop_in":0.5,"loop_out":2.0}"#),
+        Some(Ok(pose::Message::Anim {
+            bvh: "HIERARCHY".into(),
+            looping: true,
+            loop_in: Some(0.5),
+            loop_out: Some(2.0)
+        }))
+    );
+    // no loop given: a one-shot; a loop point out of range is dropped, not trusted
+    assert_eq!(
+        pose::parse(br#"{"type":"anim","bvh":"B","loop_in":-1.0,"loop_out":1e9}"#),
+        Some(Ok(pose::Message::Anim {
+            bvh: "B".into(),
+            looping: false,
+            loop_in: None,
+            loop_out: None
+        }))
+    );
+    assert!(matches!(pose::parse(br#"{"type":"anim"}"#), Some(Err(_))));
+    assert_eq!(
+        pose::parse(br#"{"type":"anim-play","time":1.25,"playing":false}"#),
+        Some(Ok(pose::Message::AnimPlay {
+            time: 1.25,
+            playing: false
+        }))
+    );
+    assert_eq!(
+        pose::parse(br#"{"type":"anim-play","time":0}"#),
+        Some(Ok(pose::Message::AnimPlay { time: 0.0, playing: true }))
+    );
+    for bad in [
+        &br#"{"type":"anim-play"}"#[..],
+        br#"{"type":"anim-play","time":-2}"#,
+        br#"{"type":"anim-play","time":99999}"#,
+    ] {
+        assert!(matches!(pose::parse(bad), Some(Err(_))), "{}", String::from_utf8_lossy(bad));
+    }
+    // only a whole animation may be longer than a pose message
+    let long_pose = format!(r#"{{"type":"pose-bvh","bvh":"{}"}}"#, "x".repeat(pose::MAX_MESSAGE));
+    assert!(matches!(pose::parse(long_pose.as_bytes()), Some(Err(_))));
+    let long_anim = format!(r#"{{"type":"anim","bvh":"{}"}}"#, "x".repeat(pose::MAX_MESSAGE));
+    assert!(matches!(pose::parse(long_anim.as_bytes()), Some(Ok(pose::Message::Anim { .. }))));
+}
+
+#[test]
+fn live_whole_animation_keeps_the_tools_loop_within_its_length() {
+    let skeleton = pose_skeleton();
+    let animation = pose::decode_anim(POSE_BVH, &skeleton, true, Some(0.25), Some(100.0)).expect("animation");
+    assert!(animation.looping && animation.ends_after.is_none());
+    assert_eq!(animation.loop_out, animation.duration, "a loop past the end ends at the end");
+    assert_eq!(animation.loop_in, 0.25_f32.min(animation.duration));
+    assert_eq!((animation.ease_in, animation.ease_out), (0.0, 0.0));
+    assert!(animation.joints.iter().any(|j| j.joint_name == "mElbowLeft"));
+    let once = pose::decode_anim(POSE_BVH, &skeleton, false, None, None).expect("animation");
+    assert!(!once.looping && once.loop_in == 0.0 && once.loop_out == once.duration);
+    assert!(pose::decode_anim("not a bvh", &skeleton, false, None, None).is_err());
+}
+
+#[test]
+fn live_playback_clock_follows_the_tools_timeline() {
+    let now = std::time::Instant::now();
+    let later = now + Duration::from_millis(1500);
+    let mut playback = LinkPlayback {
+        id: Uuid::nil(),
+        epoch: now,
+        offset: 1.0,
+        since: now,
+        playing: true,
+        duration: 2.0,
+        looping: false,
+    };
+    // a one-shot holds its last frame
+    assert!((playback.position(later) - 2.0).abs() < 1e-5);
+    // a loop runs on: the motion wraps it
+    playback.looping = true;
+    assert!((playback.position(later) - 2.5).abs() < 1e-5);
+    // held: it stays where the tool put it
+    playback.playing = false;
+    assert!((playback.position(later) - 1.0).abs() < 1e-5);
+}
+
+/// Connects as a pose tool and proves the key; the reader stays usable.
+fn pose_authenticated(port: u16, key: &[u8; 32]) -> (TcpStream, BufReader<TcpStream>, serde_json::Value) {
+    let (mut stream, mut reader, hello) = pose_connect(port);
+    let challenge = hello["challenge"].as_str().expect("challenge");
+    let challenge: Vec<u8> = (0..challenge.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&challenge[i..i + 2], 16).expect("hex"))
+        .collect();
+    let response = pose::hex(&pose::hmac_sha256(key, &challenge));
+    let auth = serde_json::to_vec(&serde_json::json!({"type":"auth","client":"Test","response":response})).expect("auth");
+    assert_eq!(pose_exchange(&mut stream, &mut reader, &auth).expect("reply")["ok"], true);
+    (stream, reader, hello)
+}
+
+#[test]
+fn live_pose_tool_reads_the_poser_back_and_plays_whole_animations() {
+    let link = Arc::new(pose::PoseLink::new(TEST_KEY, pose_skeleton()).expect("key"));
+    let key = link.key;
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("port");
+    let port = listener.local_addr().expect("address").port();
+    let (shared, thread) = transport::start_listener_with(
+        listener,
+        TEST_KEY.to_owned(),
+        supported(),
+        Default::default(),
+        egui::Context::default(),
+        None,
+        Some(link),
+    )
+    .expect("server");
+    let owner = Server {
+        shared: shared.clone(),
+        thread: Some(thread),
+        _token: None,
+    };
+    let anim = serde_json::to_vec(&serde_json::json!({"type":"anim","bvh":POSE_BVH,"loop":true})).expect("anim");
+
+    // neither reading back nor an animation before auth
+    let (mut stream, mut reader, hello) = pose_connect(port);
+    let features = hello["features"].as_array().expect("features");
+    assert!(features.iter().any(|f| f == "pose-read") && features.iter().any(|f| f == "anim"));
+    assert_eq!(
+        pose_exchange(&mut stream, &mut reader, br#"{"type":"pose-get"}"#).expect("reply")["error"],
+        "unauthorized"
+    );
+    assert!(pose_closed(&mut reader));
+    let (mut stream, mut reader, _) = pose_connect(port);
+    assert_eq!(
+        pose_exchange(&mut stream, &mut reader, &anim).expect("reply")["error"],
+        "unauthorized"
+    );
+    assert!(pose_closed(&mut reader));
+    // what a closed connection leaves: a Stop, nothing loaded
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(shared.link_anim.lock().drain(..).all(|c| matches!(c, LinkAnim::Stop)));
+
+    let (mut stream, mut reader, _) = pose_authenticated(port, &key);
+    // the frame answers with the Poser's export
+    let frame = {
+        let shared = shared.clone();
+        std::thread::spawn(move || {
+            for _ in 0..300 {
+                if shared.pose_request.swap(false, Ordering::AcqRel) {
+                    *shared.pose_answer.lock() = Some(Ok("HIERARCHY\nROOT hip".into()));
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            false
+        })
+    };
+    let answer = pose_exchange(&mut stream, &mut reader, br#"{"type":"pose-get"}"#).expect("reply");
+    assert!(frame.join().expect("frame"), "the frame was asked");
+    assert_eq!(answer["ok"], true);
+    assert_eq!(answer["bvh"], "HIERARCHY\nROOT hip");
+    // the frame's refusal (no Poser) reaches the tool as an error
+    let frame = {
+        let shared = shared.clone();
+        std::thread::spawn(move || {
+            for _ in 0..300 {
+                if shared.pose_request.swap(false, Ordering::AcqRel) {
+                    *shared.pose_answer.lock() = Some(Err("no poser".into()));
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        })
+    };
+    let answer = pose_exchange(&mut stream, &mut reader, br#"{"type":"pose-get"}"#).expect("reply");
+    frame.join().expect("frame");
+    assert_eq!((answer["ok"].as_bool(), answer["error"].as_str()), (Some(false), Some("no poser")));
+
+    // a whole animation, then where it stands, then its end
+    assert_eq!(pose_exchange(&mut stream, &mut reader, &anim).expect("reply")["ok"], true);
+    assert_eq!(
+        pose_exchange(&mut stream, &mut reader, br#"{"type":"anim-play","time":0.5,"playing":true}"#).expect("reply")["ok"],
+        true
+    );
+    assert_eq!(
+        pose_exchange(&mut stream, &mut reader, br#"{"type":"anim-stop"}"#).expect("reply")["ok"],
+        true
+    );
+    let commands: Vec<_> = shared.link_anim.lock().drain(..).collect();
+    assert!(
+        matches!(&commands[..], [LinkAnim::Load(a), LinkAnim::Play { time, playing: true }, LinkAnim::Stop] if a.looping && (*time - 0.5).abs() < 1e-6)
+    );
+    let bad = br#"{"type":"anim","bvh":"not a bvh"}"#;
+    assert_eq!(pose_exchange(&mut stream, &mut reader, bad).expect("reply")["ok"], false);
+    assert!(shared.link_anim.lock().is_empty(), "a bad animation is not played");
+    // the tool goes away: whatever it played stops
+    drop(stream);
+    drop(reader);
+    for _ in 0..100 {
+        if !shared.link_anim.lock().is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(matches!(shared.link_anim.lock().pop_front(), Some(LinkAnim::Stop)));
+    drop(owner);
+}
+
+#[test]
+fn live_animation_queue_drops_old_positions_but_never_a_load_or_stop() {
+    let shared = Shared::default();
+    shared.push_link_anim(LinkAnim::Stop);
+    for i in 0..40 {
+        shared.push_link_anim(LinkAnim::Play {
+            time: i as f32,
+            playing: true,
+        });
+    }
+    let queue = shared.link_anim.lock();
+    assert!(queue.len() <= 16);
+    assert!(matches!(queue.front(), Some(LinkAnim::Stop)));
+    assert!(matches!(queue.back(), Some(LinkAnim::Play { time, .. }) if *time == 39.0));
+}
