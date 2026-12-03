@@ -33,6 +33,13 @@ use sha2::{Digest, Sha256};
 /// A pose message is a few tens of KB; anything above is not one.
 pub(super) const MAX_MESSAGE: usize = 1024 * 1024;
 
+/// A whole animation (`anim`) is a BVH of every frame: a minute at 30
+/// frames a second is a few MB. Only an authenticated tool may send one.
+pub(super) const MAX_ANIM_MESSAGE: usize = 16 * 1024 * 1024;
+
+/// An `anim` message names its loop in seconds; nothing in SL is longer.
+const MAX_ANIM_SECONDS: f32 = 3600.0;
+
 /// What the pose feature needs on the socket thread.
 pub(super) struct PoseLink {
     pub key: [u8; 32],
@@ -129,6 +136,24 @@ pub(super) enum Message {
         rotations: Vec<(String, [f32; 4])>,
         positions: Vec<(String, [f32; 3])>,
     },
+    /// `pose-get`: the tool asks for the pose the user made in the Poser
+    /// (`pose-read`), answered with the Poser's own BVH export.
+    PoseGet,
+    /// `anim`: a whole animation as BVH, played on the avatar as a local
+    /// preview (`anim`). The loop is in seconds.
+    Anim {
+        bvh: String,
+        looping: bool,
+        loop_in: Option<f32>,
+        loop_out: Option<f32>,
+    },
+    /// `anim-play`: where the animation stands (seconds) and whether it runs.
+    AnimPlay {
+        time: f32,
+        playing: bool,
+    },
+    /// `anim-stop`: the animation ends; single poses take over again.
+    AnimStop,
 }
 
 /// A pose names at most this many joints (the SL skeleton has 133 bones).
@@ -148,12 +173,24 @@ pub(super) fn parse(bytes: &[u8]) -> Option<Result<Message, String>> {
         bvh: Option<String>,
         rotations: Option<std::collections::BTreeMap<String, [f32; 4]>>,
         positions: Option<std::collections::BTreeMap<String, [f32; 3]>>,
+        time: Option<f32>,
+        playing: Option<bool>,
+        #[serde(rename = "loop")]
+        looping: Option<bool>,
+        loop_in: Option<f32>,
+        loop_out: Option<f32>,
     }
-    if bytes.len() > MAX_MESSAGE || !bytes.starts_with(b"{") {
+    if bytes.len() > MAX_ANIM_MESSAGE || !bytes.starts_with(b"{") {
         return None;
     }
     let raw = serde_json::from_slice::<Raw>(bytes).ok()?;
-    match raw.kind.as_deref()? {
+    let kind = raw.kind.as_deref()?;
+    // only a whole animation may be longer than a pose
+    if bytes.len() > MAX_MESSAGE && kind != "anim" {
+        return Some(Err("message too long".into()));
+    }
+    let seconds = |value: Option<f32>| value.filter(|t| t.is_finite() && (0.0..=MAX_ANIM_SECONDS).contains(t));
+    match kind {
         "auth" => Some(match raw.response {
             Some(response) => match raw.nonce {
                 Some(nonce) if server_proof(&[0; 32], &nonce).is_none() => Err("auth nonce is not 16 to 64 bytes in hex".into()),
@@ -180,8 +217,55 @@ pub(super) fn parse(bytes: &[u8]) -> Option<Result<Message, String>> {
             }
             None => Err("pose without rotations".into()),
         }),
+        "pose-get" => Some(Ok(Message::PoseGet)),
+        "anim" => Some(match raw.bvh {
+            Some(bvh) => Ok(Message::Anim {
+                bvh,
+                looping: raw.looping.unwrap_or(false),
+                loop_in: seconds(raw.loop_in),
+                loop_out: seconds(raw.loop_out),
+            }),
+            None => Err("anim without bvh".into()),
+        }),
+        "anim-play" => Some(match seconds(raw.time) {
+            Some(time) => Ok(Message::AnimPlay {
+                time,
+                playing: raw.playing.unwrap_or(true),
+            }),
+            None => Err("anim-play without a valid time".into()),
+        }),
+        "anim-stop" => Some(Ok(Message::AnimStop)),
         _ => None,
     }
+}
+
+/// A whole animation sent by a tool (`anim`), as the importer reads a BVH
+/// file (`parse_bvh`), with the tool's loop. A loop the animation cannot
+/// hold is cut to its length.
+pub(super) fn decode_anim(
+    bvh: &str,
+    skeleton: &Skeleton,
+    looping: bool,
+    loop_in: Option<f32>,
+    loop_out: Option<f32>,
+) -> Result<Animation, String> {
+    let mut animation = aurora_assets::import_animation::parse_bvh(bvh.as_bytes(), skeleton)
+        .map(|b| b.animation)
+        .map_err(|e| e.to_string())?;
+    if animation.joints.is_empty() || !animation.duration.is_finite() || animation.duration <= 0.0 {
+        return Err("anim holds no motion".into());
+    }
+    let duration = animation.duration;
+    let loop_out = loop_out.unwrap_or(duration).min(duration);
+    let loop_in = loop_in.unwrap_or(0.0).min(loop_out);
+    animation.looping = looping;
+    animation.loop_in = loop_in;
+    animation.loop_out = loop_out;
+    animation.ends_after = None;
+    // no ease: the editor's own timeline starts and stops it
+    animation.ease_in = 0.0;
+    animation.ease_out = 0.0;
+    Ok(animation)
 }
 
 /// The pose a BVH holds: its first frame, as the poser's Load reads it.
