@@ -18,7 +18,8 @@
 //   newview/llpreviewanim.cpp, newview/llpreviewanim.h,
 //   newview/llpreviewgesture.cpp, newview/llpreviewgesture.h,
 //   newview/llpreviewnotecard.cpp, newview/llpreviewnotecard.h,
-//   newview/llpreviewscript.cpp, newview/llsidepaneliteminfo.cpp,
+//   newview/llpreviewscript.cpp, newview/llpreviewtexture.cpp,
+//   newview/llsidepaneliteminfo.cpp,
 //   newview/llsidepaneliteminfo.h, newview/lltexturectrl.cpp,
 //   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h,
 //   newview/llviewerinventory.cpp, newview/llvoavatar.cpp,
@@ -292,6 +293,24 @@ pub fn asset_export_allowed(item: &InvItem, agent: Uuid, grid: ExportGrid) -> bo
         ExportGrid::OpenSim { export_supported: true } => agent_mask(item, agent) & EXPORT != 0,
         ExportGrid::SecondLife | ExportGrid::OpenSim { export_supported: false } => !agent.is_nil() && item.creator == agent,
     }
+}
+
+/// Whether an animation of the agent's inventory may be written to a `.bvh`
+/// file (the inventory's "Save as BVH"). Firestorm saves no animation asset
+/// to a file, so this takes the two rules it has for writing an asset out,
+/// both at once: [`asset_export_allowed`]'s creator rule
+/// (FSExportPermsCheck::canExportAsset, indra/newview/fsexportperms.cpp),
+/// applied on every grid, and the full rights of a texture's Save As
+/// (LLTextureBridge "save_as" through LLPreviewTexture::canSaveAs,
+/// indra/newview/llpreviewtexture.cpp). Stricter than either alone: only
+/// the agent's own animations, never one it bought or was given, and on an
+/// OpenSim region with export the Export bit alone is not enough.
+pub fn animation_bvh_export_allowed(inv: &Inventory, item: &InvItem, agent: Uuid) -> bool {
+    item.asset_type == 20
+        && !item.asset_id.is_nil()
+        && !library(inv, item.id)
+        && item.base_mask & held(inv, item) & FULL == FULL
+        && asset_export_allowed(item, agent, ExportGrid::SecondLife)
 }
 
 /// Whether the agent may write a wearable's slider values to an appearance

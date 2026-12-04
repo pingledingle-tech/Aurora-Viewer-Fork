@@ -99,6 +99,7 @@ mod markdown;
 pub use markdown::View as NotecardView;
 mod move_to;
 pub use document::document_demo_events;
+pub mod bvh_export;
 pub(crate) mod permissions;
 pub(crate) mod picker_menu;
 pub mod plays;
@@ -308,6 +309,9 @@ pub enum InvAction {
         items: Vec<Uuid>,
         png: bool,
     },
+    /// "Save as BVH" on an animation item: its own, full-permission
+    /// animations only (`actions::animation_bvh_export_allowed`).
+    SaveAnimationBvh(Uuid),
     /// Preferences › Confirmations / Inventory: stop asking before a Trash
     /// move (`DeleteItems` ignore box). Purge still always asks (#2344).
     StopConfirmingDelete,
@@ -1010,6 +1014,8 @@ pub struct InventoryUi {
     /// The animations the previews' Play buttons started (the main state's
     /// list, mirrored to every pane and window).
     pub plays: Vec<plays::PreviewPlay>,
+    /// The animations "Save as BVH" waits for, and the saves under way.
+    pub bvh_exports: bvh_export::Exports,
     /// The animation the open preview shows, to stop if its item goes.
     animation_asset: Option<Uuid>,
     pub animation_stats: Option<(Uuid, AnimationStats)>,

@@ -656,6 +656,16 @@ fn build_mode(
                             start: true,
                         },
                     );
+                    // the agent's own animations only, full permissions
+                    // (`actions::animation_bvh_export_allowed`)
+                    c.invoke(
+                        "save-bvh",
+                        TEXT,
+                        "file-export",
+                        aurora_i18n::tr!("inventory-save-as-bvh"),
+                        single && crate::world::inventory::actions::animation_bvh_export_allowed(inv, it, facts.agent),
+                        InvAction::SaveAnimationBvh(it.id),
+                    );
                 }
                 if kind == 1 || all {
                     c.invoke(

@@ -22191,6 +22191,7 @@ impl App {
                 t = self.ui_parts.lap(Part::UiPeople, t);
                 self.poll_inventory_animation_stats();
                 self.poll_preview_animations();
+                self.poll_animation_bvh_exports();
                 self.show_imports(&ctx, &p);
                 self.show_blender_live(&ctx, &p);
                 let inventory_preferences = self.settings.inventory.clone();

@@ -1200,6 +1200,93 @@ fn an_asset_export_needs_the_items_creator_or_its_export_bit_on_opensim() {
 }
 
 #[test]
+fn only_the_agents_own_full_permission_animations_save_as_bvh() {
+    let (agent, other, library) = (id(9941), id(9942), id(9943));
+    let library_folder = id(9944);
+    let mut inv = Inventory {
+        owner: agent,
+        ..Default::default()
+    };
+    inv.folders.insert(
+        library_folder,
+        Folder {
+            info: InvFolder {
+                id: library_folder,
+                ..Default::default()
+            },
+            children: Vec::new(),
+            items: Vec::new(),
+            state: FetchState::Fetched,
+            library: true,
+        },
+    );
+    let item = |n, owner, creator, group_owned, base_mask, owner_mask, everyone_mask| InvItem {
+        id: id(n),
+        asset_id: id(n + 100),
+        asset_type: 20,
+        owner,
+        creator,
+        group_owned,
+        base_mask,
+        owner_mask,
+        everyone_mask,
+        ..Default::default()
+    };
+    let cases = [
+        (
+            "its own upload, full permissions",
+            item(1, agent, agent, false, FULL, FULL, 0),
+            true,
+        ),
+        (
+            "its own upload, no copy",
+            item(2, agent, agent, false, FULL, MODIFY | TRANSFER, 0),
+            false,
+        ),
+        (
+            "its own upload, no modify",
+            item(3, agent, agent, false, FULL, COPY | TRANSFER, 0),
+            false,
+        ),
+        (
+            "its own upload, no transfer",
+            item(4, agent, agent, false, FULL, COPY | MODIFY, 0),
+            false,
+        ),
+        (
+            "its own upload, base without transfer",
+            item(5, agent, agent, false, COPY | MODIFY, FULL, 0),
+            false,
+        ),
+        (
+            "bought, full permissions",
+            item(6, agent, other, false, FULL, FULL | EXPORT, 0),
+            false,
+        ),
+        ("group owned, its own upload", item(7, agent, agent, true, FULL, FULL, FULL), true),
+        ("group owned, not to everyone", item(8, agent, agent, true, FULL, FULL, COPY), false),
+        ("someone else's", item(9, other, agent, false, FULL, FULL, 0), false),
+    ];
+    for (what, item, allowed) in cases {
+        assert_eq!(animation_bvh_export_allowed(&inv, &item, agent), allowed, "{what}");
+    }
+    let mut in_library = item(10, library, agent, false, FULL, FULL, FULL);
+    in_library.parent = library_folder;
+    inv.items.insert(in_library.id, in_library.clone());
+    assert!(!animation_bvh_export_allowed(&inv, &in_library, agent), "a Library item");
+    let mut texture = item(11, agent, agent, false, FULL, FULL, 0);
+    texture.asset_type = 0;
+    assert!(!animation_bvh_export_allowed(&inv, &texture, agent), "not an animation");
+    let mut unloaded = item(12, agent, agent, false, FULL, FULL, 0);
+    unloaded.asset_id = Uuid::nil();
+    assert!(!animation_bvh_export_allowed(&inv, &unloaded, agent), "no asset yet");
+    assert!(
+        !animation_bvh_export_allowed(&inv, &item(13, agent, Uuid::nil(), false, FULL, FULL, 0), Uuid::nil()),
+        "no agent"
+    );
+}
+
+#[test]
 fn the_agent_holds_the_everyone_mask_of_contents_in_someone_elses_object() {
     let (agent, friend) = (id(9921), id(9922));
     let item = |owner_id, group_owned| aurora_net::build::TaskItem {

@@ -492,6 +492,78 @@ impl App {
         }
     }
 
+    /// The inventory's "Save as BVH" (`ui::inventory::bvh_export`): the
+    /// item's rule first, then a wait for its animation through the avatar
+    /// animations' loader.
+    pub(super) fn begin_animation_bvh_export(&mut self, item: Uuid) {
+        let inv = &self.world.inventory;
+        let Some(it) = rules::original(inv, item).and_then(|id| inv.items.get(&id)) else {
+            return;
+        };
+        if !rules::animation_bvh_export_allowed(inv, it, self.world.agent_id) {
+            self.world
+                .system_message(aurora_i18n::tr!("inventory-save-as-bvh-refused", name = it.name.clone()));
+            return;
+        }
+        if self.world.avatar_lib.skeleton.is_none() {
+            self.world.system_message(aurora_i18n::tr!("anim-edit-bvh-export-unavailable"));
+            return;
+        }
+        let (id, asset, name) = (it.id, it.asset_id, it.name.clone());
+        self.inventory_ui.bvh_exports.queue(id, asset, name, std::time::Instant::now());
+        // ask for it now: a cached or downloaded asset is ready in a frame or two
+        self.scene.anims.get(&asset);
+    }
+
+    /// The saves waiting for their animation: each one starts its job once
+    /// the asset is loaded and the item still passes its rule; the finished
+    /// ones say where the file went.
+    pub(super) fn poll_animation_bvh_exports(&mut self) {
+        use crate::ui::inventory::bvh_export::{self, Outcome};
+        for outcome in self.inventory_ui.bvh_exports.finished() {
+            match outcome {
+                Outcome::Saved(path) => self
+                    .world
+                    .system_message(aurora_i18n::tr!("anim-edit-saved", path = path.display().to_string())),
+                Outcome::Failed(error) => self
+                    .world
+                    .system_message(aurora_i18n::tr!("inventory-save-as-bvh-failed", error = error)),
+                Outcome::Cancelled => {}
+            }
+        }
+        if self.inventory_ui.bvh_exports.pending.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.inventory_ui.bvh_exports.pending);
+        for p in pending {
+            let inv = &self.world.inventory;
+            let allowed = inv
+                .items
+                .get(&p.item)
+                .is_some_and(|it| it.asset_id == p.asset && rules::animation_bvh_export_allowed(inv, it, self.world.agent_id));
+            if !allowed {
+                self.world
+                    .system_message(aurora_i18n::tr!("inventory-save-as-bvh-refused", name = p.name.clone()));
+                continue;
+            }
+            if let Some(animation) = self.scene.anims.get(&p.asset) {
+                let Some(skeleton) = self.world.avatar_lib.skeleton.clone() else {
+                    self.world.system_message(aurora_i18n::tr!("anim-edit-bvh-export-unavailable"));
+                    continue;
+                };
+                let tx = self.inventory_ui.bvh_exports.sender();
+                self.scene
+                    .jobs
+                    .execute(bvh_export::save(animation, skeleton, p.name, tx, self.egui_ctx.clone()));
+            } else if self.scene.anims.asset_settled(&p.asset) || p.since.elapsed() > bvh_export::WAIT {
+                self.world
+                    .system_message(aurora_i18n::tr!("inventory-save-as-bvh-not-loaded", name = p.name.clone()));
+            } else {
+                self.inventory_ui.bvh_exports.pending.push(p);
+            }
+        }
+    }
+
     /// A motion of ours played to its end: its preview's Play buttons come
     /// back (LLPreviewAnim::draw, cleanup).
     pub(super) fn preview_animation_finished(&mut self, asset: Uuid) {
@@ -841,6 +913,7 @@ impl App {
                 ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
             }
             InvAction::MarketplacePaste { to, ids, copy } => self.paste_marketplace_inventory(to, ids, copy),
+            InvAction::SaveAnimationBvh(item) => self.begin_animation_bvh_export(item),
             InvAction::ExportTextures { items, png } => self.texture_library.begin_exports(&self.egui_ctx, &self.world, items, png),
             InvAction::WearLibrary { item, replace, point } => self.wear_copy_at(item, replace, point),
             InvAction::WearSelection { items, replace, point } => self.wear_selection(items, replace, point),

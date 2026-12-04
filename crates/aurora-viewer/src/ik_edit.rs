@@ -21,6 +21,9 @@ use uuid::Uuid;
 mod animations;
 mod authoring;
 mod clip;
+/// The animation editor's file naming and atomic write, shared with the
+/// inventory's "Save as BVH" (`ui::inventory::bvh_export`).
+pub(crate) use clip::files::{basename as animation_file_basename, write_atomic as write_file_atomic};
 mod enable;
 pub(crate) mod gizmo;
 mod poles;
