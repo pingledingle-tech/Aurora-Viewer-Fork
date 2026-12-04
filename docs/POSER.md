@@ -178,7 +178,9 @@ relative to the captured initial pose. Children follow their parent with
 the normal skeleton scale rules. Parent offsets are retained during positional
 edits: moving a wrist bends its shoulder/elbow chain, without detaching or
 stretching the hand away from the forearm. A target beyond the chain's reach
-is clamped. Only the unparented skeleton root translates freely. Explicit
+is clamped. Face joints (ears, jaw, lips and the rest of the face) and the
+eyes move alone, as in Firestorm: a drag on an ear never turns the head.
+Apart from them, only the unparented skeleton root translates freely. Explicit
 scale edits still change proportions through the normal skeleton rules.
 A world lock attempts to hold a joint's position and orientation when its
 ancestors or subject move, yielding at reach limits to preserve attachments.
@@ -208,7 +210,9 @@ the keyboard or the build tools' window is in front of the poser's (their
 Undo then). Gestures bound to these keys wait while the poser is open. Reset joint / Reset all restore
 the captured initial channels. T-pose restores the rig's neutral rotations.
 
-Stop releases a subject's pose while retaining its edits for Start. Closing
+Stop releases a subject's pose, and its animations play again. Start poses
+from what they show then: Reset all returns to that new start, and the edits
+made before Stop stay one Undo away. Closing
 stops posing by default; disable that setting to keep poses with the window
 closed. Switching to IK editing, teleporting or logging out releases the
 poser. Poses affect only this viewer, including poses of other residents.
