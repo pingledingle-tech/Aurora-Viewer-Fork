@@ -47,6 +47,22 @@ fn spine(name: &str) -> bool {
         "mPelvis" | "mTorso" | "mChest" | "mSpine1" | "mSpine2" | "mSpine3" | "mSpine4"
     )
 }
+/// A face joint (under mFaceRoot, ears and the face root included) or an
+/// eye. Their chains are a few centimetres long and end at the head: solved
+/// as a chain, a Position drag on an ear turns the whole head (#3972).
+fn face(rig: &Rig, bone: usize) -> bool {
+    if matches!(rig.canonical_names[bone].as_str(), "mEyeLeft" | "mEyeRight") {
+        return true;
+    }
+    let mut joint = Some(bone);
+    while let Some(j) = joint {
+        if rig.canonical_names[j] == "mFaceRoot" {
+            return true;
+        }
+        joint = rig.parent[j];
+    }
+    false
+}
 /// Stop a poser chain before it can recruit the torso. The neck is not
 /// spine here: a head position drag bends the neck, as a shoulder bends its
 /// collar, and the neck itself still moves directly. Runtime IK keeps its
@@ -87,10 +103,12 @@ impl SubjectPose {
             rotations: self.rotations.clone(),
             positions: self.positions.clone(),
         };
-        let (root, mode) = if only {
-            // Legacy Viewer FSPoserAnimator::setJointPosition
+        let (root, mode) = if only || face(rig, bone) {
+            // Firestorm's FSPoserAnimator::setJointPosition
             // (indra/newview/fsposeranimator.cpp) uses its NONE style to set
-            // this joint directly, without solving an IK chain.
+            // this joint directly, without solving an IK chain. A face joint
+            // always moves so, as every joint does there: the chain bend is
+            // kept for the limbs, the neck and the head.
             (bone, Mode::Direct)
         } else {
             let root = poser_root(rig, bone);
