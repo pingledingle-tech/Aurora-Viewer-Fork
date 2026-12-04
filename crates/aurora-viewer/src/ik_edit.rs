@@ -63,6 +63,10 @@ pub struct Editor {
     selected: Option<usize>,
     root: usize,
     mode: Mode,
+    /// The joint the user last switched to FK (Detach, or FK on the Pose
+    /// page): picking it again, as a key or a seek does once its goal is
+    /// baked, keeps it out of its IK chain instead of going back to IK (#5358).
+    chosen_fk: Option<usize>,
     position: Vec3,
     degrees: Vec3,
     contact: Vec3,
@@ -617,12 +621,17 @@ impl Editor {
         self.gizmo.cancel();
         self.selected = Some(bone);
         self.root = ik::default_root(rig, bone);
-        self.mode = if rig.parent[bone].is_some() {
-            Mode::Ik
-        } else {
+        self.mode = if rig.parent[bone].is_none() {
             // The skeleton root has no parent or segment to preserve.
             Mode::Direct
+        } else if self.chosen_fk == Some(bone) {
+            Mode::Direct
+        } else {
+            Mode::Ik
         };
+        if self.chosen_fk != Some(bone) {
+            self.chosen_fk = None;
+        }
         self.contact = Vec3::ZERO;
         self.orient = false;
         let local = frame.model.inverse() * frame.joints[bone];

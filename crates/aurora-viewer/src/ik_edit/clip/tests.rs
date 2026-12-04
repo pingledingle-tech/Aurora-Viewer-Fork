@@ -2781,6 +2781,56 @@ fn keying_a_manually_rotated_bone_keeps_the_pose_after_preview_rebuilds() {
 }
 
 #[test]
+fn a_joint_switched_to_fk_stays_fk_after_it_is_keyed() {
+    let lib = Arc::new(AvatarLibrary::load());
+    let rig = lib.rig.clone();
+    let world = World::new(lib.clone());
+    let original = frame(&lib, &rig.local_rot, &rig.local_pos, &rig.scale);
+    let (wrist, head) = (rig.names["mWristLeft"], rig.names["mHead"]);
+    let mut editor = Editor::default();
+    editor.toggle();
+    editor.clip.active = true;
+    editor.clip.rig = Some(rig.clone());
+    editor.clip.document = Some(Arc::new(Document::new()));
+    editor.select(wrist, &rig, &original);
+    assert_eq!(editor.mode, Mode::Ik, "a limb end starts in its chain");
+    editor.set_chain_ik(false, &rig, &original);
+    assert_eq!(editor.mode, Mode::Direct);
+    editor.orient = true;
+    editor.degrees.z += 30.0;
+    editor.commit_manipulation(&rig, &original, true);
+
+    editor.clip.capture = Some(Capture::Bone(wrist));
+    editor.capture_clip(&world, &original);
+    let ctx = egui::Context::default();
+    let (jobs, _) = Jobs::new();
+    let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+    editor.tick_clip(&jobs, &ctx, &world);
+    editor.tick_clip(&jobs, &ctx, &world);
+    assert!(
+        !editor.goals.iter().any(|g| g.bone == wrist),
+        "the key bakes the wrist's goal into the clip"
+    );
+    // the refresh after the key picks the same joint again (#5358)
+    editor.select(wrist, &rig, &original);
+    assert_eq!(editor.mode, Mode::Direct, "the FK choice survives the key");
+    assert!(editor.pole.is_none());
+
+    // another joint starts in its chain, and the wrist is IK again after it
+    editor.select(head, &rig, &original);
+    assert_eq!(editor.mode, Mode::Ik);
+    editor.select(wrist, &rig, &original);
+    assert_eq!(editor.mode, Mode::Ik);
+
+    // choosing IK again forgets the FK choice
+    editor.set_chain_ik(false, &rig, &original);
+    editor.set_chain_ik(true, &rig, &original);
+    editor.goals.retain(|g| g.bone != wrist);
+    editor.select(wrist, &rig, &original);
+    assert_eq!(editor.mode, Mode::Ik);
+}
+
+#[test]
 fn recorded_ik_chains_release_only_their_pose_goals_after_the_new_sample_and_leaving_restores_contacts() {
     let lib = Arc::new(AvatarLibrary::load());
     let rig = lib.rig.clone();
