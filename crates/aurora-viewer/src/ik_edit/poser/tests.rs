@@ -727,6 +727,40 @@ fn a_head_position_drag_bends_the_neck_and_the_neck_itself_moves_directly() {
 }
 
 #[test]
+fn a_face_position_drag_moves_that_joint_alone_and_never_turns_the_head() {
+    let (world, editor) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let base = editor.poser.sessions[&world.agent_id].base.clone();
+    let placed = base.matrices(rig, Mat4::IDENTITY);
+    for name in [
+        "mFaceEar1Left",
+        "mFaceEar2Right",
+        "mFaceJaw",
+        "mFaceLipCornerLeft",
+        "mFaceRoot",
+        "mEyeLeft",
+    ] {
+        let bone = rig.names[name];
+        let mut pose = (*base).clone();
+        let target = placed[bone].w_axis.truncate() + Vec3::new(0.01, -0.005, 0.008);
+        assert!(pose.move_joint(rig, bone, target, false), "{name}");
+        assert_eq!(pose.rotations, base.rotations, "{name}: no joint turns, the head included (#3972)");
+        for joint in 0..rig.len() {
+            if joint != bone {
+                assert_eq!(pose.positions[joint], base.positions[joint], "{name} moves alone");
+            }
+        }
+        let moved = pose.matrices(rig, Mat4::IDENTITY)[bone].w_axis.truncate();
+        assert!(moved.abs_diff_eq(target, 1e-4), "{name} reaches the drag: {moved} vs {target}");
+    }
+    // a hand still bends its arm
+    let wrist = rig.names["mWristLeft"];
+    let mut pose = (*base).clone();
+    assert!(pose.move_joint(rig, wrist, placed[wrist].w_axis.truncate() + Vec3::new(0.03, 0.02, 0.02), false));
+    assert_ne!(pose.rotations[rig.names["mElbowLeft"]], base.rotations[rig.names["mElbowLeft"]]);
+}
+
+#[test]
 fn poser_joint_only_setting_defaults_off_and_persists() {
     let default = Config::default();
     assert!(!default.move_joint_only);
