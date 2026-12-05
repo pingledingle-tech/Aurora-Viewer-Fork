@@ -1128,8 +1128,8 @@ instead of the add-on's `AURBLD2\n`, and never sends the secret. The key is the
 session secret the preview already writes to `blender-live/<port>.token`
 (see above; the 64 hex characters after the first line are 32 bytes), so
 there is one key file for the add-on and for pose tools. The `hello` of a pose
-session lists `auth`, `auth-mutual`, `pose-bvh`, `pose`, `pose-read` and
-`anim`, and carries
+session lists `auth`, `auth-mutual`, `pose-bvh`, `pose`, `pose-read`,
+`anim` and `shape-read`, and carries
 `challenge`, 32 random bytes in hex. The token file is removed when LiveMesh
 stops.
 
@@ -1172,6 +1172,16 @@ Each gets one JSON line back: `{"ok":true}` or `{"ok":false,"error":"..."}`.
   through it (creators' permissions). Without an open Poser on the user's
   avatar the answer is an error. The socket thread waits up to 3 seconds for
   the frame's answer.
+- `{"type":"shape-get"}` (`shape-read`), only after `auth`: the tool asks for
+  the shape of the user's own avatar, so it can draw its figure with the same
+  proportions. The answer is `{"ok":true,"xml":"<text>","left_out":<n>}`,
+  exactly what Avatar > Appearance to XML saves (`world::appearance_xml`,
+  `Snapshot::own`), under the same rule: only the user's own avatar, never a
+  selected one, and the sliders of a worn shape, skin or other wearable the
+  user may not modify are left out; `left_out` counts the worn items that
+  caused it. The root bone stays at the origin, so no position in the world
+  leaves. Before the avatar's appearance has arrived the answer is an error.
+  The socket thread waits up to 3 seconds for the frame's answer.
 - `{"type":"anim","bvh":"<BVH text>","loop":true,"loop_in":<s>,"loop_out":<s>}`
   (`anim`), only after `auth`: a whole animation, read like an upload
   (`parse_bvh`: frame 0 is the reference, 60 seconds at most), up to 16 MiB.
