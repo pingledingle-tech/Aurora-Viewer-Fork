@@ -139,6 +139,9 @@ pub(super) enum Message {
     /// `pose-get`: the tool asks for the pose the user made in the Poser
     /// (`pose-read`), answered with the Poser's own BVH export.
     PoseGet,
+    /// `shape-get`: the tool asks for the shape of the user's own avatar
+    /// (`shape-read`), answered with Aurora's Appearance to XML text.
+    ShapeGet,
     /// `anim`: a whole animation as BVH, played on the avatar as a local
     /// preview (`anim`). The loop is in seconds.
     Anim {
@@ -218,6 +221,7 @@ pub(super) fn parse(bytes: &[u8]) -> Option<Result<Message, String>> {
             None => Err("pose without rotations".into()),
         }),
         "pose-get" => Some(Ok(Message::PoseGet)),
+        "shape-get" => Some(Ok(Message::ShapeGet)),
         "anim" => Some(match raw.bvh {
             Some(bvh) => Ok(Message::Anim {
                 bvh,
