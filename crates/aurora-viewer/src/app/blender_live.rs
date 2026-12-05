@@ -368,6 +368,14 @@ impl App {
             let answer = self.ik_editor.link_pose_bvh(&self.world);
             self.blender_live.answer_pose(answer);
         }
+        // `shape-get`: the user's own avatar as the Appearance to XML export
+        // writes it, with the same rule (`world::appearance_xml`: never another
+        // avatar, and the sliders of a worn item the user may not modify are
+        // left out, as in the saved file)
+        if self.blender_live.take_shape_request() {
+            let answer = crate::blender_live::shape_answer(&self.world);
+            self.blender_live.answer_shape(answer);
+        }
         self.link_animation();
         // `fit-lab-sit-stand`: the mannequins sat on the ground stand up
         if self.demo && self.frame_count == 520 && std::env::var("AURORA_DEMO_BLENDER_LIVE").is_ok_and(|mode| mode == "fit-lab-sit-stand") {

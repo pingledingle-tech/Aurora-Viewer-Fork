@@ -2099,6 +2099,7 @@ fn blender_live_placement_changes_are_undone_with_their_prims_and_states() {
 #[test]
 fn live_pose_read_and_whole_animations_are_parsed() {
     assert_eq!(pose::parse(br#"{"type":"pose-get"}"#), Some(Ok(pose::Message::PoseGet)));
+    assert_eq!(pose::parse(br#"{"type":"shape-get"}"#), Some(Ok(pose::Message::ShapeGet)));
     assert_eq!(pose::parse(br#"{"type":"anim-stop"}"#), Some(Ok(pose::Message::AnimStop)));
     assert_eq!(
         pose::parse(br#"{"type":"anim","bvh":"HIERARCHY","loop":true,"loop_in":0.5,"loop_out":2.0}"#),
@@ -2223,8 +2224,16 @@ fn live_pose_tool_reads_the_poser_back_and_plays_whole_animations() {
     let (mut stream, mut reader, hello) = pose_connect(port);
     let features = hello["features"].as_array().expect("features");
     assert!(features.iter().any(|f| f == "pose-read") && features.iter().any(|f| f == "anim"));
+    assert!(features.iter().any(|f| f == "shape-read"));
     assert_eq!(
         pose_exchange(&mut stream, &mut reader, br#"{"type":"pose-get"}"#).expect("reply")["error"],
+        "unauthorized"
+    );
+    assert!(pose_closed(&mut reader));
+    // nor the avatar's shape
+    let (mut stream, mut reader, _) = pose_connect(port);
+    assert_eq!(
+        pose_exchange(&mut stream, &mut reader, br#"{"type":"shape-get"}"#).expect("reply")["error"],
         "unauthorized"
     );
     assert!(pose_closed(&mut reader));
@@ -2274,6 +2283,45 @@ fn live_pose_tool_reads_the_poser_back_and_plays_whole_animations() {
     frame.join().expect("frame");
     assert_eq!((answer["ok"].as_bool(), answer["error"].as_str()), (Some(false), Some("no poser")));
 
+    // the avatar's shape: the frame's Appearance to XML text and what it left out
+    let frame = {
+        let shared = shared.clone();
+        std::thread::spawn(move || {
+            for _ in 0..300 {
+                if shared.shape_request.swap(false, Ordering::AcqRel) {
+                    *shared.shape_answer.lock() = Some(Ok(super::ShapeAnswer {
+                        xml: "<linden_genepool version=\"1.0\"/>".into(),
+                        left_out: 2,
+                    }));
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            false
+        })
+    };
+    let answer = pose_exchange(&mut stream, &mut reader, br#"{"type":"shape-get"}"#).expect("reply");
+    assert!(frame.join().expect("frame"), "the frame was asked");
+    assert_eq!(answer["ok"], true);
+    assert_eq!(answer["xml"], "<linden_genepool version=\"1.0\"/>");
+    assert_eq!(answer["left_out"], 2);
+    // not ready yet: the frame's reason reaches the tool
+    let frame = {
+        let shared = shared.clone();
+        std::thread::spawn(move || {
+            for _ in 0..300 {
+                if shared.shape_request.swap(false, Ordering::AcqRel) {
+                    *shared.shape_answer.lock() = Some(Err("not ready".into()));
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        })
+    };
+    let answer = pose_exchange(&mut stream, &mut reader, br#"{"type":"shape-get"}"#).expect("reply");
+    frame.join().expect("frame");
+    assert_eq!((answer["ok"].as_bool(), answer["error"].as_str()), (Some(false), Some("not ready")));
+
     // a whole animation, then where it stands, then its end
     assert_eq!(pose_exchange(&mut stream, &mut reader, &anim).expect("reply")["ok"], true);
     assert_eq!(
@@ -2318,4 +2366,37 @@ fn live_animation_queue_drops_old_positions_but_never_a_load_or_stop() {
     assert!(queue.len() <= 16);
     assert!(matches!(queue.front(), Some(LinkAnim::Stop)));
     assert!(matches!(queue.back(), Some(LinkAnim::Play { time, .. }) if *time == 39.0));
+}
+
+/// `shape-get` answers with the user's own avatar exactly as Appearance to XML
+/// saves it, and refuses before the appearance has arrived or for another agent.
+#[test]
+fn live_pose_shape_answer_is_the_own_appearance_xml() {
+    use crate::scene::avatar::AvatarLibrary;
+    use aurora_net::{AvatarAppearance, NetEvent};
+    let mut world = crate::world::World::new(std::sync::Arc::new(AvatarLibrary::load()));
+    assert!(super::shape_answer(&world).is_err(), "no agent yet");
+    world.agent_id = uuid::Uuid::from_u128(1);
+    assert!(super::shape_answer(&world).is_err(), "no appearance yet");
+    world.apply(NetEvent::Appearance(AvatarAppearance {
+        avatar_id: world.agent_id,
+        visual_params: world.avatar_lib.shape_params.values_with(&[(33, 0.8), (80, 1.0)]),
+        texture_entry: None,
+        cof_version: 0,
+        appearance_version: 1,
+        hover_height: 0.0,
+        attachments: Vec::new(),
+    }));
+    let answer = super::shape_answer(&world).expect("ready");
+    let expected = crate::world::appearance_xml::Snapshot::own(&world)
+        .expect("snapshot")
+        .bytes()
+        .expect("bytes");
+    assert_eq!(answer.xml.as_bytes(), &expected[..]);
+    assert_eq!(answer.left_out, 0);
+    assert!(answer.xml.contains("<bone name=\"mPelvis\""));
+    assert!(!answer.xml.contains(&world.agent_id.to_string()));
+    // another agent: nothing
+    world.agent_id = uuid::Uuid::from_u128(2);
+    assert!(super::shape_answer(&world).is_err());
 }
