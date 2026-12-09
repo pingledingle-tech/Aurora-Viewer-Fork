@@ -1129,7 +1129,7 @@ session secret the preview already writes to `blender-live/<port>.token`
 (see above; the 64 hex characters after the first line are 32 bytes), so
 there is one key file for the add-on and for pose tools. The `hello` of a pose
 session lists `auth`, `auth-mutual`, `pose-bvh`, `pose`, `pose-read`,
-`anim` and `shape-read`, and carries
+`anim`, `shape-read` and `pose-target`, and carries
 `challenge`, 32 random bytes in hex. The token file is removed when LiveMesh
 stops.
 
@@ -1181,6 +1181,18 @@ Each gets one JSON line back: `{"ok":true}` or `{"ok":false,"error":"..."}`.
   user may not modify are left out; `left_out` counts the worn items that
   caused it. The root bone stays at the origin, so no position in the world
   leaves. Before the avatar's appearance has arrived the answer is an error.
+  The socket thread waits up to 3 seconds for the frame's answer.
+- `{"type":"target","target":"animesh"}` (`pose-target`), only after `auth`:
+  the next `pose-bvh` and `pose` messages go to one of the user's own Animesh
+  objects instead of the avatar: the one the Poser has open as its subject.
+  It must be one the Poser's subject picker allows (yours or your group's,
+  in your region, within 50 m, not muted; `poser/subjects.rs`); otherwise
+  the answer is an error and the poses keep going to the avatar. The answer
+  is `{"ok":true,"name":"<object name>"}`. An Animesh that stops being
+  allowed (taken, too far) gets no more poses. `"target":"avatar"` goes
+  back to the user's own avatar; so does the next tool after this one
+  disconnects. Like every live pose it is drawn on this screen only and
+  reaches no simulator. Whole animations (`anim`) still play on the avatar.
   The socket thread waits up to 3 seconds for the frame's answer.
 - `{"type":"anim","bvh":"<BVH text>","loop":true,"loop_in":<s>,"loop_out":<s>}`
   (`anim`), only after `auth`: a whole animation, read like an upload

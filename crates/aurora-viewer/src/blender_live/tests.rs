@@ -2353,6 +2353,100 @@ fn live_pose_tool_reads_the_poser_back_and_plays_whole_animations() {
 }
 
 #[test]
+fn live_pose_target_is_parsed() {
+    assert_eq!(
+        pose::parse(br#"{"type":"target","target":"animesh"}"#),
+        Some(Ok(pose::Message::Target(pose::PoseTarget::Animesh)))
+    );
+    assert_eq!(
+        pose::parse(br#"{"type":"target","target":"avatar"}"#),
+        Some(Ok(pose::Message::Target(pose::PoseTarget::Avatar)))
+    );
+    assert!(matches!(pose::parse(br#"{"type":"target"}"#), Some(Err(_))));
+    assert!(matches!(pose::parse(br#"{"type":"target","target":"someone"}"#), Some(Err(_))));
+}
+
+/// `target` (`pose-target`): only after auth; the frame's answer reaches the
+/// tool, an accepted Animesh takes the next poses, a refusal changes nothing,
+/// and a tool that goes away leaves the next one on the user's own avatar.
+#[test]
+fn live_pose_tool_chooses_its_target() {
+    let link = Arc::new(pose::PoseLink::new(TEST_KEY, pose_skeleton()).expect("key"));
+    let key = link.key;
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("port");
+    let port = listener.local_addr().expect("address").port();
+    let (shared, thread) = transport::start_listener_with(
+        listener,
+        TEST_KEY.to_owned(),
+        supported(),
+        Default::default(),
+        egui::Context::default(),
+        None,
+        Some(link),
+    )
+    .expect("server");
+    let owner = Server {
+        shared: shared.clone(),
+        thread: Some(thread),
+        _token: None,
+    };
+    let animesh = br#"{"type":"target","target":"animesh"}"#;
+
+    let (mut stream, mut reader, hello) = pose_connect(port);
+    assert!(hello["features"].as_array().expect("features").iter().any(|f| f == "pose-target"));
+    assert_eq!(
+        pose_exchange(&mut stream, &mut reader, animesh).expect("reply")["error"],
+        "unauthorized"
+    );
+    assert!(pose_closed(&mut reader));
+
+    // the frame stands in for `answer_target`: a refusal, then an Animesh
+    let frame = |shared: Arc<Shared>, answer: Result<(Uuid, String), String>| {
+        std::thread::spawn(move || {
+            for _ in 0..300 {
+                if let Some(target) = shared.target_request.lock().take() {
+                    if let Ok((subject, _)) = &answer {
+                        *shared.pose_subject.lock() = *subject;
+                    }
+                    *shared.target_answer.lock() = Some(answer);
+                    return Some(target);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            None
+        })
+    };
+    let (mut stream, mut reader, _) = pose_authenticated(port, &key);
+    let asked = frame(shared.clone(), Err("no animesh".into()));
+    let answer = pose_exchange(&mut stream, &mut reader, animesh).expect("reply");
+    assert_eq!(asked.join().expect("frame"), Some(pose::PoseTarget::Animesh));
+    assert_eq!(
+        (answer["ok"].as_bool(), answer["error"].as_str()),
+        (Some(false), Some("no animesh"))
+    );
+    assert!(shared.pose_subject.lock().is_nil(), "a refusal leaves the avatar");
+
+    let pet = Uuid::from_u128(0x5e7);
+    let asked = frame(shared.clone(), Ok((pet, "Pet".into())));
+    let answer = pose_exchange(&mut stream, &mut reader, animesh).expect("reply");
+    assert_eq!(asked.join().expect("frame"), Some(pose::PoseTarget::Animesh));
+    assert_eq!((answer["ok"].as_bool(), answer["name"].as_str()), (Some(true), Some("Pet")));
+    assert_eq!(*shared.pose_subject.lock(), pet);
+
+    // the tool goes away: the next one starts on the avatar
+    drop(stream);
+    drop(reader);
+    for _ in 0..100 {
+        if shared.pose_subject.lock().is_nil() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(shared.pose_subject.lock().is_nil());
+    drop(owner);
+}
+
+#[test]
 fn live_animation_queue_drops_old_positions_but_never_a_load_or_stop() {
     let shared = Shared::default();
     shared.push_link_anim(LinkAnim::Stop);

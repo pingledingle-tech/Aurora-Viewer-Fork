@@ -14916,6 +14916,7 @@ blender-live-pose-connected = { $client } が LiveMesh に接続しました。�
 blender-live-pose-unknown-client = ポーズツール
 blender-live-pose-read-timeout = Aurora が時間内に応答しませんでした。もう一度お試しください。
 blender-live-pose-read-no-poser = まず Aurora で自分のアバターのポーザーを開いてください。
+blender-live-target-no-animesh = まず Aurora で自分の Animesh オブジェクト（自分のもので、このリージョン内、50 m 以内）のポーザーを開いてください。
 blender-live-shape-read-not-ready = アバターの体型はまだ準備ができていません。アバターの読み込みが終わってから、もう一度お試しください。
 blender-live-shape-read-failed = Aurora はアバターの体型を書き出せませんでした。もう一度お試しください。
 blender-live-invalid-source = ライブオブジェクトの識別子が無効か、重複しています。
