@@ -27,6 +27,7 @@ pub use demo::sleeves_fixture as demo_sleeves_fixture;
 pub use demo::static_fixture as demo_static_fixture;
 pub use demo::warnings_fixture as demo_warnings_fixture;
 pub(crate) use installer::{Removal as AddonRemoval, remove_everywhere as remove_addon_everywhere};
+pub use pose::PoseTarget;
 
 use parking_lot::Mutex;
 use std::{
@@ -92,9 +93,47 @@ pub(crate) struct Shared {
     /// answers in `pose_answer` (the Poser's BVH export, or why not).
     pub pose_request: AtomicBool,
     pub pose_answer: Mutex<Option<Result<String, String>>>,
+    /// A pose tool asked for the shape of the user's own avatar
+    /// (`shape-get`); the frame answers in `shape_answer`.
+    pub shape_request: AtomicBool,
+    pub shape_answer: Mutex<Option<Result<ShapeAnswer, String>>>,
+    /// A pose tool chose where its live poses go (`target`); the frame
+    /// answers in `target_answer`: the subject's id (nil for the user's own
+    /// avatar) and its name, or why not.
+    pub target_request: Mutex<Option<pose::PoseTarget>>,
+    pub target_answer: Mutex<Option<Result<(Uuid, String), String>>>,
+    /// Where the live poses go now: nil for the user's own avatar, else the
+    /// Animesh the tool chose. Back to the avatar when the tool goes away.
+    pub pose_subject: Mutex<Uuid>,
     /// Whole animations from a pose tool and where they stand (`anim`,
     /// `anim-play`, `anim-stop`), oldest first, for the frame.
     pub link_anim: Mutex<std::collections::VecDeque<LinkAnim>>,
+}
+
+/// The answer to `shape-get` (`shape-read`): the user's own avatar as the
+/// Appearance to XML export writes it, and how many worn items it left out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShapeAnswer {
+    pub xml: String,
+    pub left_out: usize,
+}
+
+/// The answer to a pose tool's `shape-get` (`shape-read`): the user's own
+/// avatar from `appearance_xml::Snapshot::own`, the same text and the same
+/// rule as Avatar > Appearance to XML, or why it is not ready yet.
+pub(crate) fn shape_answer(world: &crate::world::World) -> Result<ShapeAnswer, String> {
+    let snapshot = crate::world::appearance_xml::Snapshot::own(world)
+        .ok_or_else(|| aurora_i18n::tr!("blender-live-shape-read-not-ready").to_string())?;
+    let failed = || aurora_i18n::tr!("blender-live-shape-read-failed").to_string();
+    let bytes = snapshot.bytes().map_err(|reason| {
+        log::warn!("live-pose shape export failed: {reason}");
+        failed()
+    })?;
+    let xml = String::from_utf8(bytes).map_err(|_| failed())?;
+    Ok(ShapeAnswer {
+        xml,
+        left_out: snapshot.left_out(),
+    })
 }
 
 /// What a pose tool asks of a whole animation (`pose.rs`, `anim`).
@@ -579,6 +618,43 @@ impl Live {
         if let Some(server) = &self.server {
             *server.shared.pose_answer.lock() = Some(answer);
         }
+    }
+
+    /// A pose tool asked for the shape of the user's avatar (`shape-get`), once.
+    pub fn take_shape_request(&self) -> bool {
+        self.server
+            .as_ref()
+            .is_some_and(|server| server.shared.shape_request.swap(false, Ordering::AcqRel))
+    }
+
+    /// The answer to `shape-get`: the Appearance to XML text, or why not.
+    pub fn answer_shape(&self, answer: Result<ShapeAnswer, String>) {
+        if let Some(server) = &self.server {
+            *server.shared.shape_answer.lock() = Some(answer);
+        }
+    }
+
+    /// A pose tool chose where its live poses go (`target`), once.
+    pub fn take_target_request(&self) -> Option<pose::PoseTarget> {
+        self.server.as_ref().and_then(|server| server.shared.target_request.lock().take())
+    }
+
+    /// The answer to `target`: the subject (nil for the avatar) and its
+    /// name, or why not. A subject the frame accepts takes the next poses.
+    pub fn answer_target(&self, answer: Result<(Uuid, String), String>) {
+        if let Some(server) = &self.server {
+            if let Ok((subject, _)) = &answer {
+                *server.shared.pose_subject.lock() = *subject;
+            }
+            *server.shared.target_answer.lock() = Some(answer);
+        }
+    }
+
+    /// Where the live poses go now: nil for the user's own avatar.
+    pub fn pose_subject(&self) -> Uuid {
+        self.server
+            .as_ref()
+            .map_or(Uuid::nil(), |server| *server.shared.pose_subject.lock())
     }
 
     /// The animation commands of the pose tool since the last frame, and a

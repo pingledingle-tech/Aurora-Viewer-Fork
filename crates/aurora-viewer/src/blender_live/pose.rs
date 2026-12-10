@@ -139,6 +139,12 @@ pub(super) enum Message {
     /// `pose-get`: the tool asks for the pose the user made in the Poser
     /// (`pose-read`), answered with the Poser's own BVH export.
     PoseGet,
+    /// `shape-get`: the tool asks for the shape of the user's own avatar
+    /// (`shape-read`), answered with Aurora's Appearance to XML text.
+    ShapeGet,
+    /// `target` (`pose-target`): which skeleton the live poses go to, the
+    /// user's own avatar or the Animesh the Poser has open.
+    Target(PoseTarget),
     /// `anim`: a whole animation as BVH, played on the avatar as a local
     /// preview (`anim`). The loop is in seconds.
     Anim {
@@ -154,6 +160,16 @@ pub(super) enum Message {
     },
     /// `anim-stop`: the animation ends; single poses take over again.
     AnimStop,
+}
+
+/// Where a tool's live poses go (`pose-target`): the user's own avatar (the
+/// default), or one of the user's own Animesh objects, the one the Poser has
+/// open as its subject. Shown only on this screen either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PoseTarget {
+    #[default]
+    Avatar,
+    Animesh,
 }
 
 /// A pose names at most this many joints (the SL skeleton has 133 bones).
@@ -179,6 +195,7 @@ pub(super) fn parse(bytes: &[u8]) -> Option<Result<Message, String>> {
         looping: Option<bool>,
         loop_in: Option<f32>,
         loop_out: Option<f32>,
+        target: Option<String>,
     }
     if bytes.len() > MAX_ANIM_MESSAGE || !bytes.starts_with(b"{") {
         return None;
@@ -218,6 +235,12 @@ pub(super) fn parse(bytes: &[u8]) -> Option<Result<Message, String>> {
             None => Err("pose without rotations".into()),
         }),
         "pose-get" => Some(Ok(Message::PoseGet)),
+        "shape-get" => Some(Ok(Message::ShapeGet)),
+        "target" => Some(match raw.target.as_deref() {
+            Some("avatar") => Ok(Message::Target(PoseTarget::Avatar)),
+            Some("animesh") => Ok(Message::Target(PoseTarget::Animesh)),
+            _ => Err("target is neither avatar nor animesh".into()),
+        }),
         "anim" => Some(match raw.bvh {
             Some(bvh) => Ok(Message::Anim {
                 bvh,

@@ -357,8 +357,18 @@ impl App {
             self.world
                 .system_message(aurora_i18n::tr!("blender-live-pose-connected", client = client.as_str()));
         }
+        // `target` (`pose-target`): the user's own avatar, or the Animesh
+        // the Poser has open, if it is one the user may pose
+        if let Some(target) = self.blender_live.take_target_request() {
+            let answer = match target {
+                crate::blender_live::PoseTarget::Avatar => Ok((uuid::Uuid::nil(), String::new())),
+                crate::blender_live::PoseTarget::Animesh => self.ik_editor.link_animesh_subject(&self.world),
+            };
+            self.blender_live.answer_target(answer);
+        }
+        let subject = self.blender_live.pose_subject();
         if let Some(animation) = self.blender_live.take_pose()
-            && let Err(animation) = self.ik_editor.apply_link_pose(&self.world, animation)
+            && let Err(animation) = self.ik_editor.apply_link_pose(&self.world, subject, animation)
         {
             self.blender_live.keep_pose(animation);
         }
@@ -367,6 +377,14 @@ impl App {
         if self.blender_live.take_pose_request() {
             let answer = self.ik_editor.link_pose_bvh(&self.world);
             self.blender_live.answer_pose(answer);
+        }
+        // `shape-get`: the user's own avatar as the Appearance to XML export
+        // writes it, with the same rule (`world::appearance_xml`: never another
+        // avatar, and the sliders of a worn item the user may not modify are
+        // left out, as in the saved file)
+        if self.blender_live.take_shape_request() {
+            let answer = crate::blender_live::shape_answer(&self.world);
+            self.blender_live.answer_shape(answer);
         }
         self.link_animation();
         // `fit-lab-sit-stand`: the mannequins sat on the ground stand up

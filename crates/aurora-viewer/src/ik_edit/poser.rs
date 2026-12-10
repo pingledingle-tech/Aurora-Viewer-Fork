@@ -670,16 +670,29 @@ impl Editor {
         }
         self.clip.prepared.append(&mut self.poser.storage.prepared);
     }
-    /// A pose sent live by a local pose tool, on the user's own avatar.
+    /// A pose sent live by a local pose tool, on the user's own avatar, or
+    /// on one of the user's own Animesh objects when the tool chose it
+    /// (`pose-target`, `link_animesh_subject`; `subject` nil is the avatar).
     /// Opens the poser when it is not posing; gives the pose back when the
-    /// poser has no session for the agent yet (it captures one next frame).
+    /// poser has no session for the subject yet (it captures one next frame).
     /// One undo step per burst of updates, not one per dragged frame.
-    pub fn apply_link_pose(&mut self, world: &World, animation: aurora_assets::Animation) -> Result<(), aurora_assets::Animation> {
+    pub fn apply_link_pose(
+        &mut self,
+        world: &World,
+        subject: Uuid,
+        animation: aurora_assets::Animation,
+    ) -> Result<(), aurora_assets::Animation> {
         if !self.poser.active {
             self.open_poser();
             return Err(animation);
         }
-        let Some(session) = self.poser.sessions.get_mut(&world.agent_id) else {
+        let subject = if subject.is_nil() { world.agent_id } else { subject };
+        // an Animesh that stopped being yours to pose (taken, too far, another
+        // region) gets no more poses: the same rule as the subject picker
+        if subject != world.agent_id && subjects::eligibility_reason(world, subject).is_some() {
+            return Ok(());
+        }
+        let Some(session) = self.poser.sessions.get_mut(&subject) else {
             return Err(animation);
         };
         let now = std::time::Instant::now();
@@ -691,6 +704,27 @@ impl Editor {
         apply_animation(&world.avatar_lib.rig, session, animation, document::LoadMode::All, !burst);
         self.refresh = true;
         Ok(())
+    }
+    /// The Animesh a live-pose tool may pose (`target` "animesh",
+    /// `pose-target`): the Poser's subject when it is one of the user's own
+    /// Animesh objects that the subject picker allows (`eligibility_reason`:
+    /// yours, same region, within 50 m, not muted), with its name; otherwise
+    /// why not. Only ever drawn on this screen, like the Poser itself.
+    pub fn link_animesh_subject(&self, world: &World) -> Result<(Uuid, String), String> {
+        let refused = || aurora_i18n::tr!("blender-live-target-no-animesh").to_string();
+        if !self.poser.active || self.poser.subject.is_nil() || self.poser.subject == world.agent_id {
+            return Err(refused());
+        }
+        let id = self.poser.subject;
+        let object = world
+            .objects
+            .index_of_uuid(&id)
+            .and_then(|index| world.objects.get(index))
+            .ok_or_else(refused)?;
+        if object.is_avatar() || subjects::eligibility_reason(world, id).is_some() || !self.poser.sessions.contains_key(&id) {
+            return Err(refused());
+        }
+        Ok((id, subjects::subject_name(world, &self.poser.subject_names, id)))
     }
     /// The pose a live-pose tool asks back (`pose-get`, blender_live/pose.rs):
     /// what the Poser's own BVH export writes for the user's avatar, the

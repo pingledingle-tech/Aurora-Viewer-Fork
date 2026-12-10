@@ -84,6 +84,10 @@ pub(super) fn start_listener_with(
                     // a tool that goes away leaves no animation playing
                     worker.push_link_anim(super::LinkAnim::Stop);
                     worker.pose_request.store(false, Ordering::Release);
+                    worker.shape_request.store(false, Ordering::Release);
+                    // the next tool starts on the user's own avatar again
+                    worker.target_request.lock().take();
+                    *worker.pose_subject.lock() = Uuid::nil();
                     worker.import_request.lock().take();
                     worker.import_expected.lock().take();
                     worker.shape.lock().take();
@@ -270,7 +274,7 @@ fn serve_pose(stream: &mut TcpStream, shared: &Shared, pose: Option<&super::pose
     let challenge = super::pose::random_bytes();
     let hello = serde_json::json!({
         "protocol": protocol::VERSION,
-        "features": ["auth", "auth-mutual", "pose-bvh", "pose", "pose-read", "anim"],
+        "features": ["auth", "auth-mutual", "pose-bvh", "pose", "pose-read", "anim", "shape-read", "pose-target"],
         "challenge": super::pose::hex(&challenge),
     });
     writeln!(stream, "{hello}")?;
@@ -359,6 +363,28 @@ fn serve_pose(stream: &mut TcpStream, shared: &Shared, pose: Option<&super::pose
                     },
                 )?;
             }
+            Some(Ok(super::pose::Message::ShapeGet)) => {
+                let answer = ask_shape(shared, ctx);
+                reply(
+                    stream,
+                    shared,
+                    match answer {
+                        Ok(shape) => serde_json::json!({"ok": true, "xml": shape.xml, "left_out": shape.left_out}),
+                        Err(error) => serde_json::json!({"ok": false, "error": error}),
+                    },
+                )?;
+            }
+            Some(Ok(super::pose::Message::Target(target))) => {
+                let answer = ask_target(shared, ctx, target);
+                reply(
+                    stream,
+                    shared,
+                    match answer {
+                        Ok((_, name)) => serde_json::json!({"ok": true, "name": name}),
+                        Err(error) => serde_json::json!({"ok": false, "error": error}),
+                    },
+                )?;
+            }
             Some(Ok(super::pose::Message::Anim {
                 bvh,
                 looping,
@@ -403,6 +429,41 @@ fn ask_pose(shared: &Shared, ctx: &egui::Context) -> Result<String, String> {
         std::thread::sleep(Duration::from_millis(10));
     }
     shared.pose_request.store(false, Ordering::Release);
+    Err(aurora_i18n::tr!("blender-live-pose-read-timeout").into())
+}
+
+/// Asks the frame for the shape of the user's own avatar (`shape-get`) and
+/// waits for its answer: the Appearance to XML text, or why there is none.
+fn ask_shape(shared: &Shared, ctx: &egui::Context) -> Result<super::ShapeAnswer, String> {
+    shared.shape_answer.lock().take();
+    shared.shape_request.store(true, Ordering::Release);
+    ctx.request_repaint();
+    let start = std::time::Instant::now();
+    while start.elapsed() < POSE_ANSWER_WAIT && !shared.stop.load(Ordering::Acquire) {
+        if let Some(answer) = shared.shape_answer.lock().take() {
+            return answer;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    shared.shape_request.store(false, Ordering::Release);
+    Err(aurora_i18n::tr!("blender-live-pose-read-timeout").into())
+}
+
+/// Asks the frame where the live poses may go (`target`) and waits for its
+/// answer: the subject and its name, or why not (no Animesh of the user's
+/// open in the Poser).
+fn ask_target(shared: &Shared, ctx: &egui::Context, target: super::pose::PoseTarget) -> Result<(Uuid, String), String> {
+    shared.target_answer.lock().take();
+    *shared.target_request.lock() = Some(target);
+    ctx.request_repaint();
+    let start = std::time::Instant::now();
+    while start.elapsed() < POSE_ANSWER_WAIT && !shared.stop.load(Ordering::Acquire) {
+        if let Some(answer) = shared.target_answer.lock().take() {
+            return answer;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    shared.target_request.lock().take();
     Err(aurora_i18n::tr!("blender-live-pose-read-timeout").into())
 }
 
