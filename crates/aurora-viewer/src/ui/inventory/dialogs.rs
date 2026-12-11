@@ -1153,7 +1153,11 @@ fn animation(
         Vec2::new(430.0, 170.0),
     )
     .cascade(crate::ui::widgets::CascadeGroup::Animation)
-    .fixed()
+    // As wide as LLPreviewAnim's floater, whatever the animation's name
+    // (floater_preview_animation.xml is a fixed 320 wide and cuts its title
+    // short): a fixed floater is as wide as its title, so a long name made
+    // the window grow (#6179).
+    .auto_height()
     .show(ctx, p, &mut open, |ui| {
         ui.horizontal(|ui| {
             ui.label(aurora_i18n::tr!("common-description"));
@@ -1355,6 +1359,30 @@ mod tests {
         };
         st.load_document(7, true, &Ok(b"Avant".to_vec()));
         (inv, st)
+    }
+
+    /// The animation preview keeps its width with a long name (#6179).
+    #[test]
+    fn the_animation_preview_keeps_its_width_with_a_long_name() {
+        let ctx = egui::Context::default();
+        let (mut inv, mut st) = note_fixture();
+        let item = st.preview.expect("an item");
+        let long = "A very long animation name, as creators name their sits and poses, ".repeat(3);
+        {
+            let it = inv.items.get_mut(&item).expect("item");
+            it.asset_type = 20;
+            it.name = long.clone();
+            it.desc = "A description".into();
+        }
+        let window = egui::Id::unique(format!("inventory_preview_{}_{}", st.ui_id, item));
+        let mut widths = Vec::new();
+        for _ in 0..12 {
+            document_frame(&ctx, &inv, &mut st, vec![]);
+            widths.push(ctx.memory(|m| m.area_rect(window)).expect("the preview is shown").width());
+        }
+        let last = widths[widths.len() - 1];
+        assert!(widths[2..].iter().all(|w| (*w - last).abs() < 0.5), "the window kept growing: {widths:?}");
+        assert!(last < 480.0, "as wide as the preview, not as its title: {last}");
     }
 
     /// A notecard keeps its size with a message under its Save button.
