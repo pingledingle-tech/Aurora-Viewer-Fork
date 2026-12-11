@@ -3364,6 +3364,35 @@ mod tests {
         assert!(st.save_as.is_none());
     }
 
+    /// #4161: at a display scale under 100 % the Appearance window grew on
+    /// its own and did not shrink back. Whatever the scale, the window keeps
+    /// the size it opened at, on every tab, however many frames are drawn.
+    #[test]
+    fn window_keeps_its_size_at_every_display_scale() {
+        for scale in [0.5_f32, 0.75, 0.8, 0.9, 1.0, 1.25, 1.5, 2.0] {
+            for tab in [0, 1] {
+                let ctx = egui::Context::default();
+                ctx.set_pixels_per_point(scale);
+                crate::theme::Theme::default().apply(&ctx, 1.0);
+                let _icons = icons::Icons::load(&ctx, None);
+                let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+                model::seed_demo(&mut world.inventory, Uuid::from_u128(1));
+                let mut st = AppearanceUi::default();
+                st.tab = tab;
+                let area = || ctx.memory(|m| m.area_rect(egui::Id::unique("appearance"))).expect("floater");
+                for _ in 0..10 {
+                    draw(&ctx, &mut world, &mut st, None);
+                }
+                let opened = area();
+                for _ in 0..120 {
+                    draw(&ctx, &mut world, &mut st, None);
+                }
+                let later = area();
+                assert_eq!(later.size(), opened.size(), "scale {scale}, tab {tab}: {opened:?} -> {later:?}");
+            }
+        }
+    }
+
     /// The list used to take the window's height minus a fixed guess of the
     /// rows beneath it; once those rows wrapped (a narrow window, French
     /// labels) the window grew to fit them, the list took the new room, and
