@@ -10,6 +10,7 @@ pub(crate) mod import;
 mod installer;
 mod links;
 pub mod objects;
+mod pose;
 pub mod protocol;
 pub(crate) mod shape;
 pub(crate) mod staging;
@@ -26,6 +27,7 @@ pub use demo::sleeves_fixture as demo_sleeves_fixture;
 pub use demo::static_fixture as demo_static_fixture;
 pub use demo::warnings_fixture as demo_warnings_fixture;
 pub(crate) use installer::{Removal as AddonRemoval, remove_everywhere as remove_addon_everywhere};
+pub use pose::PoseTarget;
 
 use parking_lot::Mutex;
 use std::{
@@ -65,6 +67,8 @@ pub struct Status {
     pub import_capable: bool,
     pub received: u64,
     pub error: Option<String>,
+    /// The tool sending live poses, once it has passed `auth` (pose.rs).
+    pub pose_client: Option<String>,
 }
 
 #[derive(Default)]
@@ -81,6 +85,111 @@ pub(crate) struct Shared {
     pub import_request: Mutex<Option<import::Request>>,
     pub import_expected: Mutex<Option<import::Request>>,
     pub import_result: Mutex<Option<(Uuid, Result<import::Bundle, String>)>>,
+    /// The newest live pose decoded on the socket thread (pose.rs).
+    pub pose: Mutex<Option<aurora_assets::Animation>>,
+    /// Set when a pose tool authenticates; taken by the frame for the notice.
+    pub pose_notice: AtomicBool,
+    /// A pose tool asked for the Poser's pose (`pose-get`); the frame
+    /// answers in `pose_answer` (the Poser's BVH export, or why not).
+    pub pose_request: AtomicBool,
+    pub pose_answer: Mutex<Option<Result<String, String>>>,
+    /// A pose tool asked for the shape of the user's own avatar
+    /// (`shape-get`); the frame answers in `shape_answer`.
+    pub shape_request: AtomicBool,
+    pub shape_answer: Mutex<Option<Result<ShapeAnswer, String>>>,
+    /// A pose tool chose where its live poses go (`target`); the frame
+    /// answers in `target_answer`: the subject's id (nil for the user's own
+    /// avatar) and its name, or why not.
+    pub target_request: Mutex<Option<pose::PoseTarget>>,
+    pub target_answer: Mutex<Option<Result<(Uuid, String), String>>>,
+    /// Where the live poses go now: nil for the user's own avatar, else the
+    /// Animesh the tool chose. Back to the avatar when the tool goes away.
+    pub pose_subject: Mutex<Uuid>,
+    /// Whole animations from a pose tool and where they stand (`anim`,
+    /// `anim-play`, `anim-stop`), oldest first, for the frame.
+    pub link_anim: Mutex<std::collections::VecDeque<LinkAnim>>,
+}
+
+/// The answer to `shape-get` (`shape-read`): the user's own avatar as the
+/// Appearance to XML export writes it, and how many worn items it left out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShapeAnswer {
+    pub xml: String,
+    pub left_out: usize,
+}
+
+/// The answer to a pose tool's `shape-get` (`shape-read`): the user's own
+/// avatar from `appearance_xml::Snapshot::own`, the same text and the same
+/// rule as Avatar > Appearance to XML, or why it is not ready yet.
+pub(crate) fn shape_answer(world: &crate::world::World) -> Result<ShapeAnswer, String> {
+    let snapshot = crate::world::appearance_xml::Snapshot::own(world)
+        .ok_or_else(|| aurora_i18n::tr!("blender-live-shape-read-not-ready").to_string())?;
+    let failed = || aurora_i18n::tr!("blender-live-shape-read-failed").to_string();
+    let bytes = snapshot.bytes().map_err(|reason| {
+        log::warn!("live-pose shape export failed: {reason}");
+        failed()
+    })?;
+    let xml = String::from_utf8(bytes).map_err(|_| failed())?;
+    Ok(ShapeAnswer {
+        xml,
+        left_out: snapshot.left_out(),
+    })
+}
+
+/// What a pose tool asks of a whole animation (`pose.rs`, `anim`).
+#[derive(Debug)]
+pub enum LinkAnim {
+    /// Play this animation on the avatar, as a local preview.
+    Load(aurora_assets::Animation),
+    /// The tool's timeline: seconds from the start, running or held.
+    Play { time: f32, playing: bool },
+    /// End it: single poses take over again.
+    Stop,
+}
+
+/// At most this many animation commands wait for the frame; a burst of
+/// `anim-play` past it drops the oldest ones, never a `Load` or a `Stop`.
+const MAX_LINK_ANIM: usize = 16;
+
+impl Shared {
+    pub(crate) fn push_link_anim(&self, command: LinkAnim) {
+        let mut queue = self.link_anim.lock();
+        if queue.len() >= MAX_LINK_ANIM
+            && let Some(at) = queue.iter().position(|c| matches!(c, LinkAnim::Play { .. }))
+        {
+            queue.remove(at);
+        }
+        queue.push_back(command);
+    }
+}
+
+/// The whole animation a pose tool plays on the avatar (`LinkAnim`): the
+/// local preview's id and its clock.
+#[derive(Clone, Copy, Debug)]
+pub struct LinkPlayback {
+    pub id: Uuid,
+    /// The preview's epoch: its time 0.
+    pub epoch: std::time::Instant,
+    /// Seconds from the start at `since`, and whether it runs from there.
+    pub offset: f32,
+    pub since: std::time::Instant,
+    pub playing: bool,
+    pub duration: f32,
+    pub looping: bool,
+}
+
+impl LinkPlayback {
+    /// Seconds from the start now. A loop wraps in the motion itself; a
+    /// one-shot holds its last frame.
+    pub fn position(&self, now: std::time::Instant) -> f32 {
+        let run = if self.playing {
+            now.saturating_duration_since(self.since).as_secs_f32()
+        } else {
+            0.0
+        };
+        let position = self.offset + run;
+        if self.looping { position } else { position.min(self.duration) }
+    }
 }
 
 struct Server {
@@ -136,6 +245,13 @@ pub struct Live {
     pub next_local_id: u32,
     pub attach_choices: Vec<(u8, bool, String)>,
     pub placement_dirty: HashSet<Uuid>,
+    /// A live pose waiting for the poser to have a session for the agent.
+    pub pose_pending: Option<aurora_assets::Animation>,
+    /// The whole animation a pose tool plays on the avatar, if any.
+    pub link_playback: Option<LinkPlayback>,
+    /// Animation commands of this side (the preview stopped): handed to the
+    /// frame with the tool's.
+    link_local: Vec<LinkAnim>,
     /// The Avatar tab's elbow and knee bend, while the preview runs.
     pub bend: crate::scene::anim::PreviewBend,
     /// The Avatar tab's Fit lab (`fit_lab.rs`).
@@ -204,6 +320,9 @@ impl Default for Live {
             next_local_id: 1,
             attach_choices: Vec::new(),
             placement_dirty: HashSet::new(),
+            pose_pending: None,
+            link_playback: None,
+            link_local: Vec::new(),
             bend: Default::default(),
             fit: Default::default(),
             changed: HashMap::new(),
@@ -444,17 +563,28 @@ impl Live {
         rest_axes: std::collections::HashMap<String, [f32; 16]>,
         ctx: &egui::Context,
         pool: Arc<aurora_render::StagingPool>,
+        skeleton: Option<aurora_assets::Skeleton>,
     ) {
         if self.running() {
             return;
         }
         // The secret is written before the port opens, so the add-on never
-        // meets a listening preview with a stale file.
+        // meets a listening preview with a stale file. Live poses use the
+        // same secret as the key of their handshake (pose.rs), so there is
+        // one key file, not two.
         let token = token::folder()
             .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
             .and_then(|folder| token::File::write(&folder, self.port));
         let started = token.and_then(|token| {
-            let (shared, thread) = transport::start(self.port, token.secret().to_owned(), supported, rest_axes, ctx.clone(), Some(pool))?;
+            let (shared, thread) = transport::start(
+                self.port,
+                token.secret().to_owned(),
+                supported,
+                rest_axes,
+                ctx.clone(),
+                Some(pool),
+                skeleton,
+            )?;
             Ok(Server {
                 shared,
                 thread: Some(thread),
@@ -470,6 +600,87 @@ impl Live {
         }
     }
 
+    /// The newest live pose, or the one the poser could not take yet.
+    pub fn take_pose(&mut self) -> Option<aurora_assets::Animation> {
+        let latest = self.server.as_ref().and_then(|server| server.shared.pose.lock().take());
+        latest.or_else(|| self.pose_pending.take())
+    }
+
+    /// Keeps a pose for the next frame (the poser had no session yet).
+    pub fn keep_pose(&mut self, animation: aurora_assets::Animation) {
+        self.pose_pending = Some(animation);
+    }
+
+    /// A pose tool asked for the Poser's pose (`pose-get`), once.
+    pub fn take_pose_request(&self) -> bool {
+        self.server
+            .as_ref()
+            .is_some_and(|server| server.shared.pose_request.swap(false, Ordering::AcqRel))
+    }
+
+    /// The answer to `pose-get`: the Poser's BVH export, or why not.
+    pub fn answer_pose(&self, answer: Result<String, String>) {
+        if let Some(server) = &self.server {
+            *server.shared.pose_answer.lock() = Some(answer);
+        }
+    }
+
+    /// A pose tool asked for the shape of the user's avatar (`shape-get`), once.
+    pub fn take_shape_request(&self) -> bool {
+        self.server
+            .as_ref()
+            .is_some_and(|server| server.shared.shape_request.swap(false, Ordering::AcqRel))
+    }
+
+    /// The answer to `shape-get`: the Appearance to XML text, or why not.
+    pub fn answer_shape(&self, answer: Result<ShapeAnswer, String>) {
+        if let Some(server) = &self.server {
+            *server.shared.shape_answer.lock() = Some(answer);
+        }
+    }
+
+    /// A pose tool chose where its live poses go (`target`), once.
+    pub fn take_target_request(&self) -> Option<pose::PoseTarget> {
+        self.server.as_ref().and_then(|server| server.shared.target_request.lock().take())
+    }
+
+    /// The answer to `target`: the subject (nil for the avatar) and its
+    /// name, or why not. A subject the frame accepts takes the next poses.
+    pub fn answer_target(&self, answer: Result<(Uuid, String), String>) {
+        if let Some(server) = &self.server {
+            if let Ok((subject, _)) = &answer {
+                *server.shared.pose_subject.lock() = *subject;
+            }
+            *server.shared.target_answer.lock() = Some(answer);
+        }
+    }
+
+    /// Where the live poses go now: nil for the user's own avatar.
+    pub fn pose_subject(&self) -> Uuid {
+        self.server
+            .as_ref()
+            .map_or(Uuid::nil(), |server| *server.shared.pose_subject.lock())
+    }
+
+    /// The animation commands of the pose tool since the last frame, and a
+    /// `Stop` when the preview itself stopped.
+    pub fn take_link_anim(&mut self) -> Vec<LinkAnim> {
+        let mut commands = std::mem::take(&mut self.link_local);
+        if let Some(server) = &self.server {
+            commands.extend(server.shared.link_anim.lock().drain(..));
+        }
+        commands
+    }
+
+    /// The name of a pose tool that has just authenticated, once.
+    pub fn take_pose_client(&self) -> Option<String> {
+        let shared = &self.server.as_ref()?.shared;
+        if !shared.pose_notice.swap(false, Ordering::AcqRel) {
+            return None;
+        }
+        shared.status.lock().pose_client.clone()
+    }
+
     pub fn stop(&mut self) {
         self.import = Default::default();
         self.received_at = None;
@@ -480,6 +691,8 @@ impl Live {
         self.undo_requested = false;
         self.start_requested = false;
         self.stop_server();
+        self.pose_pending = None;
+        self.link_local.push(LinkAnim::Stop);
         self.clear = true;
     }
 

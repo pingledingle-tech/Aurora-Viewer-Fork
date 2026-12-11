@@ -15345,6 +15345,13 @@ build-material-saved = Material “{ $name }” saved to your inventory.
 build-material-save-failed = Could not save the material to your inventory.
 
 blender-live-title = LiveMesh
+blender-live-pose-connected = { $client } connected to LiveMesh. Its poses show on your avatar, visible to you only.
+blender-live-pose-unknown-client = A pose tool
+blender-live-pose-read-timeout = Aurora did not answer in time. Try again.
+blender-live-pose-read-no-poser = Open the Poser on your own avatar in Aurora first.
+blender-live-target-no-animesh = Open the Poser in Aurora on one of your own Animesh objects first (yours, in this region, within 50 m).
+blender-live-shape-read-not-ready = Your avatar's shape is not ready yet. Wait until your avatar has loaded, then try again.
+blender-live-shape-read-failed = Aurora could not write your avatar's shape. Try again.
 blender-live-invalid-source = Invalid or duplicate live object identifier.
 blender-live-connection = Connection
 blender-live-objects = Objects

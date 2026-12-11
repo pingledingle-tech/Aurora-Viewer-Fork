@@ -296,6 +296,8 @@ pub(super) struct State {
     /// rotation, a Y past ±90° comes out as X and Z turned half a turn with
     /// Y on the other side, and the sliders jumped every frame.
     angles: Option<Angles>,
+    /// When a live-pose tool last set the pose (`apply_link_pose`).
+    link_last: Option<std::time::Instant>,
 }
 /// The angles the sliders set on a joint, and the rotation they made.
 #[derive(Clone, Copy, Debug)]
@@ -706,41 +708,89 @@ impl Editor {
                     }
                 }
                 storage::Loaded::Animation(animation, mode) => {
-                    let mut pose = ik::LocalPose {
-                        rotations: session.pose.rotations.clone(),
-                        positions: session.pose.positions.clone(),
-                    };
-                    let sample = ik::animations::Sample {
-                        animation: Arc::new(BoundAnim::bind(animation, &world.avatar_lib.rig)),
-                        frame: 0,
-                        time_seconds: None,
-                    };
-                    ik::animations::apply(&world.avatar_lib.rig, &mut pose, Vec3::ZERO, &[sample]);
-                    let selective = matches!(mode, document::LoadMode::Selective | document::LoadMode::SelectiveRotations);
-                    let rotations = matches!(mode, document::LoadMode::Rotations | document::LoadMode::SelectiveRotations);
-                    let edited: Vec<_> = (0..world.avatar_lib.rig.len()).map(|b| session.edited(b)).collect();
-                    session.checkpoint();
-                    let current = Arc::make_mut(&mut session.pose);
-                    for (bone, edited) in edited.iter().enumerate() {
-                        if selective && *edited {
-                            continue;
-                        }
-                        // a joint the file drives is the file's, not the capture's
-                        if current.rotations[bone].dot(pose.rotations[bone]).abs() < 0.9999999 {
-                            current.origin[bone] = world.avatar_lib.rig.local_rot[bone];
-                        }
-                        current.rotations[bone] = pose.rotations[bone];
-                        if !rotations {
-                            current.positions[bone] = pose.positions[bone];
-                        }
-                        current.locks.remove(&bone);
-                    }
-                    current.keep_offsets(&world.avatar_lib.rig, &session.base);
+                    apply_animation(&world.avatar_lib.rig, session, animation, mode, true);
                 }
             }
             self.refresh = true;
         }
         self.clip.prepared.append(&mut self.poser.storage.prepared);
+    }
+    /// A pose sent live by a local pose tool, on the user's own avatar, or
+    /// on one of the user's own Animesh objects when the tool chose it
+    /// (`pose-target`, `link_animesh_subject`; `subject` nil is the avatar).
+    /// Opens the poser when it is not posing; gives the pose back when the
+    /// poser has no session for the subject yet (it captures one next frame).
+    /// One undo step per burst of updates, not one per dragged frame.
+    pub fn apply_link_pose(
+        &mut self,
+        world: &World,
+        subject: Uuid,
+        animation: aurora_assets::Animation,
+    ) -> Result<(), aurora_assets::Animation> {
+        if !self.poser.active {
+            self.open_poser();
+            return Err(animation);
+        }
+        let subject = if subject.is_nil() { world.agent_id } else { subject };
+        // an Animesh that stopped being yours to pose (taken, too far, another
+        // region) gets no more poses: the same rule as the subject picker
+        if subject != world.agent_id && subjects::eligibility_reason(world, subject).is_some() {
+            return Ok(());
+        }
+        let Some(session) = self.poser.sessions.get_mut(&subject) else {
+            return Err(animation);
+        };
+        let now = std::time::Instant::now();
+        let burst = self
+            .poser
+            .link_last
+            .is_some_and(|t| now.duration_since(t) < std::time::Duration::from_secs(1));
+        self.poser.link_last = Some(now);
+        apply_animation(&world.avatar_lib.rig, session, animation, document::LoadMode::All, !burst);
+        self.refresh = true;
+        Ok(())
+    }
+    /// The Animesh a live-pose tool may pose (`target` "animesh",
+    /// `pose-target`): the Poser's subject when it is one of the user's own
+    /// Animesh objects that the subject picker allows (`eligibility_reason`:
+    /// yours, same region, within 50 m, not muted), with its name; otherwise
+    /// why not. Only ever drawn on this screen, like the Poser itself.
+    pub fn link_animesh_subject(&self, world: &World) -> Result<(Uuid, String), String> {
+        let refused = || aurora_i18n::tr!("blender-live-target-no-animesh").to_string();
+        if !self.poser.active || self.poser.subject.is_nil() || self.poser.subject == world.agent_id {
+            return Err(refused());
+        }
+        let id = self.poser.subject;
+        let object = world
+            .objects
+            .index_of_uuid(&id)
+            .and_then(|index| world.objects.get(index))
+            .ok_or_else(refused)?;
+        if object.is_avatar() || subjects::eligibility_reason(world, id).is_some() || !self.poser.sessions.contains_key(&id) {
+            return Err(refused());
+        }
+        Ok((id, subjects::subject_name(world, &self.poser.subject_names, id)))
+    }
+    /// The pose a live-pose tool asks back (`pose-get`, blender_live/pose.rs):
+    /// what the Poser's own BVH export writes for the user's avatar, the
+    /// user's changes on the rest skeleton (`Session::authored`, then
+    /// `bvh::encode`). A captured animation never leaves through it: the same
+    /// rule as Save (FSPoserAnimator::getJointExportRotation,
+    /// indra/newview/fsposeranimator.cpp), so a pose the tool sent and the
+    /// user then adjusted comes back whole, and someone else's animation
+    /// playing under it does not.
+    pub fn link_pose_bvh(&self, world: &World) -> Result<String, String> {
+        let no_poser = || aurora_i18n::tr!("blender-live-pose-read-no-poser").to_string();
+        if !self.poser.active {
+            return Err(no_poser());
+        }
+        let session = self.poser.sessions.get(&world.agent_id).ok_or_else(no_poser)?;
+        let frame = Frame::subject(world, world.agent_id).ok_or_else(no_poser)?;
+        let rig = &world.avatar_lib.rig;
+        let authored = session
+            .authored(rig, frame.model)
+            .ok_or_else(|| aurora_i18n::tr!("anim-edit-invalid").to_string())?;
+        bvh::encode(rig, &authored, self.poser.unlock_pelvis)
     }
     fn poser_transform(&mut self, rig: &Rig, frame: &Frame, position: Vec3, rotation: Quat, rotated: bool) {
         let Some(bone) = self.selected else { return };
@@ -864,4 +914,46 @@ impl Editor {
             }
         }
     }
+}
+/// A loaded or linked animation's first frame laid on a pose session: the
+/// joints it drives replace the captured ones.
+fn apply_animation(
+    rig: &Rig,
+    session: &mut data::Session,
+    animation: aurora_assets::Animation,
+    mode: document::LoadMode,
+    checkpoint: bool,
+) {
+    let mut pose = ik::LocalPose {
+        rotations: session.pose.rotations.clone(),
+        positions: session.pose.positions.clone(),
+    };
+    let sample = ik::animations::Sample {
+        animation: Arc::new(BoundAnim::bind(animation, rig)),
+        frame: 0,
+        time_seconds: None,
+    };
+    ik::animations::apply(rig, &mut pose, Vec3::ZERO, &[sample]);
+    let selective = matches!(mode, document::LoadMode::Selective | document::LoadMode::SelectiveRotations);
+    let rotations = matches!(mode, document::LoadMode::Rotations | document::LoadMode::SelectiveRotations);
+    let edited: Vec<_> = (0..rig.len()).map(|b| session.edited(b)).collect();
+    if checkpoint {
+        session.checkpoint();
+    }
+    let current = Arc::make_mut(&mut session.pose);
+    for (bone, edited) in edited.iter().enumerate() {
+        if selective && *edited {
+            continue;
+        }
+        // a joint the file drives is the file's, not the capture's
+        if current.rotations[bone].dot(pose.rotations[bone]).abs() < 0.9999999 {
+            current.origin[bone] = rig.local_rot[bone];
+        }
+        current.rotations[bone] = pose.rotations[bone];
+        if !rotations {
+            current.positions[bone] = pose.positions[bone];
+        }
+        current.locks.remove(&bone);
+    }
+    current.keep_offsets(rig, &session.base);
 }

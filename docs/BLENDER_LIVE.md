@@ -1114,3 +1114,98 @@ Missing material/image fields preserve the original v1 color-only behavior.
 Blender API references: [evaluated dependency graph](https://docs.blender.org/api/4.3/bpy.types.Depsgraph.html),
 [object mesh capture](https://docs.blender.org/api/4.3/bpy.types.Object.html#bpy.types.Object.to_mesh),
 [mesh corner normals and triangulation](https://docs.blender.org/api/4.3/bpy.types.Mesh.html).
+
+## Live poses
+
+LiveMesh also takes live poses from local tools such as the PinglyMotion
+animation editor. The pose shows on your own avatar through the local Poser,
+visible to you only; nothing is sent to the region. When the Poser has no
+session yet, the pose waits for the next frame. The chat says which tool is
+connected. The Blender add-on is not affected: it keeps its own greeting and never sees pose messages.
+
+A pose tool opens its own kind of session: it sends the greeting `AURPOS1\n`
+instead of the add-on's `AURBLD2\n`, and never sends the secret. The key is the
+session secret the preview already writes to `blender-live/<port>.token`
+(see above; the 64 hex characters after the first line are 32 bytes), so
+there is one key file for the add-on and for pose tools. The `hello` of a pose
+session lists `auth`, `auth-mutual`, `pose-bvh`, `pose`, `pose-read`,
+`anim`, `shape-read` and `pose-target`, and carries
+`challenge`, 32 random bytes in hex. The token file is removed when LiveMesh
+stops.
+
+A pose session takes pose messages only: a mesh, a control or anything else is
+answered with an error and the connection is closed, so a pose tool can never
+change the preview's meshes. Pose messages use the normal four-byte framing.
+Each gets one JSON line back: `{"ok":true}` or `{"ok":false,"error":"..."}`.
+
+- `{"type":"auth","client":"<name> <version>","response":"<hex>","nonce":"<hex>"}`:
+  `response` is HMAC-SHA256 of the challenge bytes with the key. The key
+  itself never crosses the socket. `nonce` is optional (16 to 64 random bytes
+  in hex, `auth-mutual`): the answer then carries `server_proof`, the hex
+  HMAC-SHA256 of `"aurora-hello:"` followed by the nonce bytes under the same
+  key, so the client can tell that the program on the port can read the token
+  file, as Aurora does, before it sends any pose. A wrong answer gets
+  `"error":"unauthorized"` and the connection is closed. The client name is
+  cut to 64 characters, control characters removed.
+- `{"type":"pose-bvh","bvh":"<BVH text>"}`: only after a successful `auth`
+  (otherwise `unauthorized` and close). The BVH is read like a Poser pose file
+  (`parse_bvh_pose`, its first frame after the neutral one); PinglyMotion sends a
+  neutral frame, then the pose twice. A pose message is at most 1 MiB.
+- `{"type":"pose","rotations":{"<joint>":[x,y,z,w],…},"positions":{"<joint>":[x,y,z]}}`:
+  also only after `auth`. Local rotations as quaternions (x, y, z, w) in the
+  SL avatar frame (X forward, Y left, Z up), relative to the rest pose, as an
+  `.anim` stores them; positions are offsets in metres (clamped to ±5 m),
+  usually only the pelvis. Joint names are SL names; the skeleton's aliases
+  (`hip`, `lForeArm`…) are accepted, unknown names are skipped, at most 256
+  joints. Joints the message does not name keep the Poser's pose. A BVH
+  rotation maps to it by applying the channels in their order (each new axis
+  multiplied on the right), then turning BVH axes into SL axes: vector part
+  (x, y, z) becomes (z, x, y).
+
+- `{"type":"pose-get"}` (`pose-read`), only after `auth`: the tool asks for
+  the pose the user made in the Poser on their own avatar. The answer is
+  `{"ok":true,"bvh":"<BVH text>"}`, exactly what the Poser's BVH export
+  writes (`Session::authored`, then `poser/bvh.rs`, pelvis unlocked): a
+  neutral frame, then the pose twice. Like the Poser's Save it holds the
+  user's changes on the rest skeleton only, never the rotations of an
+  animation the Poser captured, so someone else's animation does not leave
+  through it (creators' permissions). Without an open Poser on the user's
+  avatar the answer is an error. The socket thread waits up to 3 seconds for
+  the frame's answer.
+- `{"type":"shape-get"}` (`shape-read`), only after `auth`: the tool asks for
+  the shape of the user's own avatar, so it can draw its figure with the same
+  proportions. The answer is `{"ok":true,"xml":"<text>","left_out":<n>}`,
+  exactly what Avatar > Appearance to XML saves (`world::appearance_xml`,
+  `Snapshot::own`), under the same rule: only the user's own avatar, never a
+  selected one, and the sliders of a worn shape, skin or other wearable the
+  user may not modify are left out; `left_out` counts the worn items that
+  caused it. The root bone stays at the origin, so no position in the world
+  leaves. Before the avatar's appearance has arrived the answer is an error.
+  The socket thread waits up to 3 seconds for the frame's answer.
+- `{"type":"target","target":"animesh"}` (`pose-target`), only after `auth`:
+  the next `pose-bvh` and `pose` messages go to one of the user's own Animesh
+  objects instead of the avatar: the one the Poser has open as its subject.
+  It must be one the Poser's subject picker allows (yours or your group's,
+  in your region, within 50 m, not muted; `poser/subjects.rs`); otherwise
+  the answer is an error and the poses keep going to the avatar. The answer
+  is `{"ok":true,"name":"<object name>"}`. An Animesh that stops being
+  allowed (taken, too far) gets no more poses. `"target":"avatar"` goes
+  back to the user's own avatar; so does the next tool after this one
+  disconnects. Like every live pose it is drawn on this screen only and
+  reaches no simulator. Whole animations (`anim`) still play on the avatar.
+  The socket thread waits up to 3 seconds for the frame's answer.
+- `{"type":"anim","bvh":"<BVH text>","loop":true,"loop_in":<s>,"loop_out":<s>}`
+  (`anim`), only after `auth`: a whole animation, read like an upload
+  (`parse_bvh`: frame 0 is the reference, 60 seconds at most), up to 16 MiB.
+  The viewer plays it on the user's own avatar as a local preview, visible to
+  the user only, the way the upload window's preview plays (`World::
+  preview_animation`, LLPreviewAnim::play locally); nothing reaches the
+  region. The Poser closes first: it holds the avatar still while it edits.
+  `{"type":"anim-play","time":<s>,"playing":<bool>}` sets where it stands,
+  in seconds from its start, and whether it runs; `{"type":"anim-stop"}`
+  ends it. It also ends when the tool's connection closes or the preview
+  stops. The loop points are seconds within the animation; one past its end
+  is cut to its length.
+
+A viewer started without the skeleton, or one that cannot write the token
+file, offers meshes only and answers a pose session with an error.
