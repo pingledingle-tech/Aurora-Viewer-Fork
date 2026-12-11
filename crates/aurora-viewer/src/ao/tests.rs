@@ -1921,6 +1921,8 @@ fn a_turn_stopped_on_the_region_ends_when_the_body_stops_turning() {
     turning.turning = true;
     rt.update(Some(&set), turning, at(500), |_| true, |_| 0);
     assert_eq!(rt.current, Some(State::TurningLeft));
+}
+
 /// The base sit goes in before the set's sit, so that the scene, which puts
 /// the motion started last in front, never lets it take the legs of a sit of
 /// the same priority (#5767).
