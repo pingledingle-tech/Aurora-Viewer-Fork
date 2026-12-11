@@ -50,6 +50,9 @@ pub struct Frame<'a> {
     pub seat_animations: bool,
     pub underwater: bool,
     pub region: Option<u64>,
+    /// The drawn body turns in place now (`Agent::body_turn`, the
+    /// TURN_LEFT / TURN_RIGHT control flags that start the stock turns).
+    pub turning: bool,
 }
 
 #[derive(Default)]
@@ -491,9 +494,19 @@ impl Runtime {
         } else {
             // Our own default-animation stop echo must not erase the state
             // that selected the AO. A new stock signal still takes precedence.
+            // A replaced turn is stopped on the region, so its end never
+            // shows in the raw signals: held from our own stop, it lasts
+            // only while the body turns, then the avatar stands again
+            // (#3266: a turn that ended a walk kept turning).
             primary = self
                 .raw_hold
                 .filter(|(_, signal)| self.suppressed.contains_key(&signal.id) && !frame.on_object)
+                .map(|(state, signal)| match state {
+                    State::TurningLeft | State::TurningRight if !frame.turning => {
+                        (State::Standing, PlayingAnimation::from_signal(State::Standing.motion(), 0, now, None))
+                    }
+                    _ => (state, signal),
+                })
                 .or_else(|| {
                     self.restoring
                         .filter(|(_, _, sent)| now.saturating_duration_since(*sent) < Duration::from_secs(2))

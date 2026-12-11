@@ -339,6 +339,7 @@ impl App {
             seat_animations: self.world.seat_has_animations(),
             underwater: self.world.agent.position.z < water,
             region: self.world.main_region,
+            turning: self.world.agent.body_turn != 0,
         };
         let anims = &mut self.scene.anims;
         self.ao_runtime.prefetch(
