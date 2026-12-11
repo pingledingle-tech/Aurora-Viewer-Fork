@@ -8,7 +8,7 @@ name: Fork Windows test build
 
 on:
   push:
-    branches: [build/aurora-fixes-12dec]
+    branches: [build/aurora-fixes-12dec, build/aurora-fixes-livemesh-12dec]
   workflow_dispatch:
 
 permissions:
