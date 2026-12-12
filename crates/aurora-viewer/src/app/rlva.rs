@@ -1230,15 +1230,8 @@ impl App {
                 continue;
             }
             if c.behaviour == "adjustheight" {
-                // RLV_BHVR_ADJUSTHEIGHT (indra/newview/rlvhandler.cpp) measures
-                // against gAgentAvatarp->getPelvisToFoot(), the skeleton's
-                // leg length, not half the agent's size.
-                let pelvis_to_foot = self
-                    .scene
-                    .pelvis_to_foot(&self.world.agent_id)
-                    .unwrap_or_else(|| self.pelvis_to_foot());
                 if self.world.hover_height_available()
-                    && let Some(height) = crate::world::rlva::camera::height_offset(&c.option, pelvis_to_foot)
+                    && let Some(height) = crate::world::rlva::camera::height_offset(&c.option, self.pelvis_to_foot())
                 {
                     self.settings.auto_hover_height = false;
                     self.world.hover_height.preview(height);
