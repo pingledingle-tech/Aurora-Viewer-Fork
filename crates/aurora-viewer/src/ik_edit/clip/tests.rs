@@ -4409,8 +4409,7 @@ fn touching_every_joint_over_an_animation_records_the_touches_only() {
 /// outside the Trash) is a preview base only. With no edit at all, the new
 /// animation and its exports (.anim and .bvh) hold the rest skeleton, never
 /// the layer's rotations nor its pelvis offset, as Firestorm's poser exports
-/// only the change from the base (FSPoserAnimator::getJointExportRotation,
-/// indra/newview/fsposeranimator.cpp).
+/// only the change from the base (FSPoserAnimator::getJointExportRotation).
 #[test]
 fn an_animation_layer_alone_never_reaches_the_recorded_clip_or_its_exports() {
     let lib = Arc::new(AvatarLibrary::load());
