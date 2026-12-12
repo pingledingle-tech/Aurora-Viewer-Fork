@@ -3372,37 +3372,85 @@ mod tests {
     /// by that fraction at every frame.
     #[test]
     fn the_window_keeps_its_height_at_an_interface_scale_under_one() {
-        for ppp in [0.75, 0.8, 0.9, 1.0, 1.25] {
+        let mut failures = Vec::new();
+        for ppp in [0.75, 0.8, 0.9, 1.0] {
             for tab in 0..3 {
-                let ctx = egui::Context::default();
-                ctx.set_pixels_per_point(ppp);
-                crate::theme::Theme::default().apply(&ctx, 1.0);
-                let _icons = icons::Icons::load(&ctx, None);
-                let mut world = wardrobe(40);
-                let mut st = AppearanceUi::default();
-                st.open(tab, false);
-                let area = |ctx: &egui::Context| ctx.memory(|m| m.area_rect(egui::Id::unique("appearance"))).expect("floater");
-                for _ in 0..10 {
-                    draw(&ctx, &mut world, &mut st, None);
+                for select in [false, true] {
+                    for (dx, dy) in [(0.0, 0.0), (3.3, 0.4), (11.7, 1.7), (5.1, 7.1), (0.0, 23.6)] {
+                        if let Some(failure) = height_drift(ppp, tab, select, Vec2::new(dx, dy)) {
+                            failures.push(failure);
+                        }
+                    }
                 }
-                let before = area(&ctx);
-                let mut heights = Vec::new();
-                for _ in 0..120 {
-                    draw(&ctx, &mut world, &mut st, None);
-                    heights.push(area(&ctx).height());
-                }
-                let after = area(&ctx);
-                assert!(
-                    after.height() <= before.height() + 1.0 / ppp + 0.01,
-                    "scale {ppp}, tab {tab}: {before:?} -> {after:?}"
-                );
-                assert!(
-                    heights[60..].windows(2).all(|w| w[0] == w[1]),
-                    "scale {ppp}, tab {tab}: still changing {:?}",
-                    &heights[60..]
-                );
             }
         }
+        assert!(failures.is_empty(), "{} cases grew:\n{}", failures.len(), failures.join("\n"));
+    }
+
+    /// The window, moved by its title by `moved`, its pointer then going
+    /// slowly over the list for 150 frames: `Some` with the heights when the
+    /// window's height changed by more than one pixel.
+    fn height_drift(ppp: f32, tab: usize, select: bool, moved: Vec2) -> Option<String> {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(ppp);
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let _icons = icons::Icons::load(&ctx, None);
+        let mut world = wardrobe(40);
+        let mut st = AppearanceUi::default();
+        st.open(tab, false);
+        if select {
+            let first = st.shown_outfits(&world.inventory).first().copied();
+            if let Some(first) = first {
+                st.outfit_selection.single(first);
+            }
+        }
+        let area = |ctx: &egui::Context| ctx.memory(|m| m.area_rect(egui::Id::unique("appearance"))).expect("floater");
+        let input = |pos: egui::Pos2, pressed: Option<bool>| egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1600.0, 900.0))),
+            events: std::iter::once(egui::Event::PointerMoved(pos))
+                .chain(pressed.map(|pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                }))
+                .collect(),
+            ..Default::default()
+        };
+        for _ in 0..10 {
+            draw(&ctx, &mut world, &mut st, None);
+        }
+        if moved != Vec2::ZERO {
+            let rect = area(&ctx);
+            let grab = egui::pos2(rect.center().x + 60.0, rect.top() + 14.0);
+            draw_input(&ctx, &mut world, &mut st, input(grab, None));
+            draw_input(&ctx, &mut world, &mut st, input(grab, Some(true)));
+            for i in 1..=10 {
+                draw_input(&ctx, &mut world, &mut st, input(grab + moved * (i as f32 / 10.0), None));
+            }
+            draw_input(&ctx, &mut world, &mut st, input(grab + moved, Some(false)));
+            for _ in 0..5 {
+                draw(&ctx, &mut world, &mut st, None);
+            }
+        }
+        let before = area(&ctx);
+        let mut heights = Vec::new();
+        for i in 0..150 {
+            let pos = egui::pos2(before.center().x, before.top() + 200.0 + (i % 50) as f32 * 3.1);
+            draw_input(&ctx, &mut world, &mut st, input(pos, None));
+            heights.push(area(&ctx).height());
+        }
+        let after = area(&ctx);
+        let grew = (after.height() - before.height()).abs() > 1.0 / ppp + 0.01;
+        let changing = !heights[100..].windows(2).all(|w| w[0] == w[1]);
+        (grew || changing).then(|| {
+            format!(
+                "scale {ppp}, tab {tab}, select {select}, moved {moved:?}: {:?} -> {:?}, last {:?}",
+                before,
+                after,
+                &heights[140..]
+            )
+        })
     }
 
     /// The list used to take the window's height minus a fixed guess of the

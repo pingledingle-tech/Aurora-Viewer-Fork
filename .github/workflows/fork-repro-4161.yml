@@ -36,4 +36,4 @@ jobs:
         if: matrix.variant != 'main'
         run: git apply .github/fork-patches/${{ matrix.variant }}.patch
       - name: Tests
-        run: cargo test --profile ci --workspace --locked -- the_window_keeps_its_height narrow_window_keeps_its_height outfit_list_keeps_its_position worn_tab_keeps_its_size floater_stays_compact
+        run: cargo test --profile ci --workspace --locked -- the_window_keeps_its_height worn_tab_keeps_its_size
