@@ -926,6 +926,19 @@ impl ChatUi {
         self.conv_focus_request = true;
     }
 
+    /// Show what follows a closed conversation (`keys::after_close`). The
+    /// nearby chat torn off into its own window is not brought back for it:
+    /// closing an IM leaves a window the user minimized or moved away alone.
+    fn select_after_close(&mut self, next: Option<uuid::Uuid>) {
+        if next.is_none() && self.popped.contains(None) {
+            self.selected = None;
+            self.show_profile = false;
+            self.contacts = false;
+            return;
+        }
+        self.select_tab(next);
+    }
+
     /// The style of the settings, every frame. A change made in the
     /// preferences shows at once, over a demo scenario's style too.
     pub fn set_style(&mut self, style: crate::settings::ChatStyle) {
@@ -4847,7 +4860,7 @@ pub fn show(
         && actions.iter().any(|a| matches!(a, ConvAction::Close(id) if *id == closed))
     {
         let next = keys::after_close(order, closed);
-        st.select_tab(next);
+        st.select_after_close(next);
         st.reveal = next;
     }
     select_main(st, open);
