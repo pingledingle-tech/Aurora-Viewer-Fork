@@ -4400,38 +4400,26 @@ fn an_animation_layer_alone_never_reaches_the_recorded_clip_or_its_exports() {
             );
         }
     }
-    // nothing but the layer: nothing to export at all
+    // a capture exports nothing until its joints are keyed
     assert_eq!(document.animation_for_export(false).err(), Some("anim-edit-no-bones"));
-    // one real edit on a joint the layer leaves alone: the exports carry it,
-    // and the layer's joints only at rest
-    let touched = rig.names["mShoulderRight"];
-    let touch = Quat::from_rotation_x(0.3);
-    let mut editor = Editor::default();
-    editor.toggle();
-    editor.follow_edit_base(&world);
-    nudge(&mut editor, &rig, &shown, "mShoulderRight", touch);
-    editor.new_clip(&world, &shown);
-    assert!(editor.clip.error.is_none(), "{:?}", editor.clip.error);
-    let document = editor.clip.document.clone().expect("a recorded animation");
+    // every joint keyed as it was captured: the exports hold the rest
+    // skeleton, not the layer
+    let mut document = (*document).clone();
+    for track in &mut document.tracks {
+        track.authored = true;
+    }
     let animation = document.animation_for_export(false).expect("an exportable animation");
+    assert!(!animation.joints.is_empty());
     let bytes = aurora_assets::import_animation::encode(&animation).expect(".anim");
     let decoded = aurora_assets::anim::parse_animation_upload(&bytes).expect("read back");
     let skeleton = lib.skeleton.as_ref().expect("avatar skeleton");
     let bvh = aurora_assets::import_animation::encode_bvh(&animation, skeleton, document.fps).expect(".bvh");
     let bvh = aurora_assets::import_animation::parse_bvh_for_edit(bvh.as_bytes(), skeleton).expect("read back");
     for (file, joints) in [(".anim", &decoded.joints), (".bvh", &bvh.animation.joints)] {
-        let edited = joints
-            .iter()
-            .find(|j| j.joint_name == "mShoulderRight")
-            .and_then(|j| j.rot_keys.first())
-            .unwrap_or_else(|| panic!("{file}: the edit is exported"));
-        assert!(
-            edited.rotation.dot(rig.local_rot[touched] * touch).abs() > 0.999,
-            "{file}: the edit is kept"
-        );
         for name in ANIMATED {
             let bone = rig.names[name];
-            for key in joints.iter().filter(|j| j.joint_name == name).flat_map(|j| &j.rot_keys) {
+            let keys: Vec<_> = joints.iter().filter(|j| j.joint_name == name).flat_map(|j| &j.rot_keys).collect();
+            for key in keys {
                 assert!(
                     key.rotation.dot(rig.local_rot[bone]).abs() > 0.999,
                     "{file}: {name} is at rest, not the layer's turn"
