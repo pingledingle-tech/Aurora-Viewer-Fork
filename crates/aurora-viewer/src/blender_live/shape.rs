@@ -247,6 +247,50 @@ mod tests {
         );
     }
 
+    /// AGENTS.md section 2, "Creators' permissions", "Tests": the gate
+    /// against every kind of owner and mask, through the same
+    /// `actions::agent_mask` the inventory uses. Only an item the agent owns
+    /// itself with Modify may be sent; someone else's and a Library item
+    /// are refused even with full permissions, as LLPanelEditWearable
+    /// refuses to edit them.
+    #[test]
+    fn blender_live_shape_gate_covers_every_owner_and_mask() {
+        use crate::world::inventory::actions::{COPY, FULL, MODIFY, TRANSFER};
+        let (mut world, _) = crate::shape_editor::tests::fixture();
+        let id = crate::shape_editor::worn_shape(&world).expect("shape");
+        world.inventory.items.get_mut(&id).expect("shape").asset_id = Uuid::from_u128(1000);
+        let agent = world.agent_id;
+        let library_owner = Uuid::from_u128(0x11B);
+        let cases = [
+            // (case, owner, group owned, owner mask, everyone mask, may be sent)
+            ("own, full permissions", agent, false, FULL, 0, true),
+            ("own, no copy", agent, false, MODIFY | TRANSFER, 0, true),
+            ("own, no transfer", agent, false, COPY | MODIFY, 0, true),
+            ("own, no modify", agent, false, COPY | TRANSFER, 0, false),
+            ("group owned, full permissions", agent, true, FULL, FULL, false),
+            ("someone else's, full permissions", Uuid::from_u128(0xB), false, FULL, FULL, false),
+            ("someone else's, everyone may modify", Uuid::from_u128(0xB), false, 0, MODIFY, false),
+            ("Library, full permissions", library_owner, false, FULL, FULL, false),
+        ];
+        for (case, owner, group_owned, owner_mask, everyone_mask, allowed) in cases {
+            let item = world.inventory.items.get_mut(&id).expect("shape");
+            item.owner = owner;
+            item.group_owned = group_owned;
+            item.owner_mask = owner_mask;
+            item.everyone_mask = everyone_mask;
+            assert_eq!(editable(&world).is_ok(), allowed, "{case}");
+            assert_eq!(
+                Key {
+                    item: id,
+                    asset: Uuid::from_u128(1000)
+                }
+                .valid(&world),
+                allowed,
+                "{case}: a pending transfer follows the same gate"
+            );
+        }
+    }
+
     #[test]
     fn blender_live_shape_payload_keeps_sex_morphs_and_shaped_bind_matrices() {
         let lib = AvatarLibrary::load();
