@@ -328,6 +328,7 @@ impl Editor {
             return;
         }
         self.mode = if ik { Mode::Ik } else { Mode::Direct };
+        self.chosen_fk = (!ik).then_some(bone);
         if ik {
             // Direct bindings resolve with root == bone. Returning to IK must
             // restore an actual chain, otherwise translation has no joints.
