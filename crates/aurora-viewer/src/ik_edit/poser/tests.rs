@@ -3765,7 +3765,11 @@ fn portrait_standing_pose_keeps_the_face_and_the_eyes_as_they_play() {
     );
     let pose = standing_pose(&world, world.agent_id, 0.7).expect("a standing pose");
     for joint in [lid, jaw, eye] {
-        assert!(near(pose.rotations[joint], played[joint]), "{} keeps its expression", rig.canonical_names[joint]);
+        assert!(
+            near(pose.rotations[joint], played[joint]),
+            "{} keeps its expression",
+            rig.canonical_names[joint]
+        );
         assert!(near(pose.origin[joint], played[joint]), "and Reset returns it there");
     }
     assert!(near(pose.rotations[head], rig.local_rot[head]), "the head stands in the T");
