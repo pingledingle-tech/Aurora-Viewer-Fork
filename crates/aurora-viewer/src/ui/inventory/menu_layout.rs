@@ -433,11 +433,26 @@ pub(crate) fn hide_empty_groups(resolved: &mut Resolved) {
     }
 }
 
+/// Where `id` sorts among the saved order of a zone. Commands the order does
+/// not name (added after it was saved) go just above the saved bottom icon
+/// bar, never under it: that bar closes the menu (#6132). Bars the order does
+/// not name keep their place at the end.
 fn order_key(ranks: &BTreeMap<&str, usize>, id: &str) -> usize {
-    // Pre-toolbar arrangements only ordered text commands.
-    ranks
-        .get(id)
-        .map_or_else(|| if id == "bar:top" { 0 } else { usize::MAX }, |rank| rank.saturating_add(1))
+    // two steps per saved entry, so an unranked command fits between two
+    let ranked = |rank: usize| rank.saturating_add(1).saturating_mul(2);
+    ranks.get(id).map_or_else(
+        || {
+            if id == "bar:top" {
+                0
+            } else if id.starts_with("bar:") {
+                usize::MAX
+            } else {
+                // Pre-toolbar arrangements only ordered text commands.
+                ranks.get("bar:bottom").map_or(usize::MAX, |bottom| ranked(*bottom) - 1)
+            }
+        },
+        |rank| ranked(*rank),
+    )
 }
 pub(crate) fn hidden_zone(resolved: &Resolved, zone: &str) -> bool {
     let mut zone = zone;
@@ -1340,6 +1355,32 @@ mod tests {
         assert!(layout.remove_container(&entries, &icon_bar));
         assert!(layout.remove_container(&entries, &inner));
         assert!(layout.resolve(&entries)[TEXT].iter().any(|e| e.id == LOCK));
+    }
+
+    #[test]
+    fn commands_the_saved_order_does_not_name_stay_above_the_bottom_bar() {
+        // an order saved before "new" and "path" existed ends with the bottom bar (#6132)
+        let entries = [
+            action("open", TEXT),
+            action("new", TEXT),
+            action("path", TEXT),
+            action("copy", TEXT),
+        ];
+        let layout: Layout = serde_json::from_str(r#"{"orders":{"text":["bar:top","open","copy","bar:bottom"]}}"#).unwrap();
+        let resolved = layout.resolve(&entries);
+        let order: Vec<String> = resolved[TEXT].iter().map(|e| e.id.clone()).collect();
+        let at = |id: &str| order.iter().position(|e| e == id).unwrap_or_else(|| panic!("{id} in {order:?}"));
+        assert_eq!(order.last().map(String::as_str), Some("bar:bottom"), "{order:?}");
+        assert!(at("new") < at("bar:bottom") && at("path") < at("bar:bottom"), "{order:?}");
+        // the saved ones keep their order, the new ones follow them
+        assert!(
+            at("open") < at("copy") && at("copy") < at("new") && at("new") < at("path"),
+            "{order:?}"
+        );
+        // without the bottom bar in the order nothing changes: new ones go last
+        let layout: Layout = serde_json::from_str(r#"{"orders":{"text":["copy","open"]}}"#).unwrap();
+        let order = ids(&layout.resolve(&entries), TEXT);
+        assert_eq!(&order[..2], ["copy", "open"], "{order:?}");
     }
 
     #[test]
