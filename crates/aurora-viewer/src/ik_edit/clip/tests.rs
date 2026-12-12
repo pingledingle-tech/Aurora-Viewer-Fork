@@ -4400,7 +4400,19 @@ fn an_animation_layer_alone_never_reaches_the_recorded_clip_or_its_exports() {
             );
         }
     }
-    // the exports read the same document
+    // nothing but the layer: nothing to export at all
+    assert_eq!(document.animation_for_export(false).err(), Some("anim-edit-no-bones"));
+    // one real edit on a joint the layer leaves alone: the exports carry it,
+    // and the layer's joints only at rest
+    let touched = rig.names["mShoulderRight"];
+    let touch = Quat::from_rotation_x(0.3);
+    let mut editor = Editor::default();
+    editor.toggle();
+    editor.follow_edit_base(&world);
+    nudge(&mut editor, &rig, &shown, "mShoulderRight", touch);
+    editor.new_clip(&world, &shown);
+    assert!(editor.clip.error.is_none(), "{:?}", editor.clip.error);
+    let document = editor.clip.document.clone().expect("a recorded animation");
     let animation = document.animation_for_export(false).expect("an exportable animation");
     let bytes = aurora_assets::import_animation::encode(&animation).expect(".anim");
     let decoded = aurora_assets::anim::parse_animation_upload(&bytes).expect("read back");
@@ -4408,17 +4420,32 @@ fn an_animation_layer_alone_never_reaches_the_recorded_clip_or_its_exports() {
     let bvh = aurora_assets::import_animation::encode_bvh(&animation, skeleton, document.fps).expect(".bvh");
     let bvh = aurora_assets::import_animation::parse_bvh_for_edit(bvh.as_bytes(), skeleton).expect("read back");
     for (file, joints) in [(".anim", &decoded.joints), (".bvh", &bvh.animation.joints)] {
+        let edited = joints
+            .iter()
+            .find(|j| j.joint_name == "mShoulderRight")
+            .and_then(|j| j.rot_keys.first())
+            .unwrap_or_else(|| panic!("{file}: the edit is exported"));
+        assert!(
+            edited.rotation.dot(rig.local_rot[touched] * touch).abs() > 0.999,
+            "{file}: the edit is kept"
+        );
         for name in ANIMATED {
             let bone = rig.names[name];
-            let Some(track) = joints.iter().find(|j| j.joint_name == *name) else {
-                continue;
-            };
-            for key in &track.rot_keys {
+            for key in joints.iter().filter(|j| j.joint_name == name).flat_map(|j| &j.rot_keys) {
                 assert!(
                     key.rotation.dot(rig.local_rot[bone]).abs() > 0.999,
                     "{file}: {name} is at rest, not the layer's turn"
                 );
             }
+        }
+        // (a .bvh writes the hip's whole position, the .anim its offset)
+        let pelvis = joints.iter().find(|j| j.joint_name == "mPelvis" && file == ".anim");
+        for key in pelvis.into_iter().flat_map(|j| &j.pos_keys) {
+            assert!(
+                key.position.abs_diff_eq(Vec3::ZERO, 1e-3),
+                "{file}: the pelvis takes no offset from the layer: {:?}",
+                key.position
+            );
         }
     }
 }
