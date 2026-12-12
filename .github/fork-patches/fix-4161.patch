@@ -1,0 +1,20 @@
+--- a/crates/aurora-viewer/src/ui/appearance.rs
++++ b/crates/aurora-viewer/src/ui/appearance.rs
+@@ -2280,8 +2280,15 @@
+             }
+         });
+         let below = buttons.response.rect.bottom() - list_top - height;
+-        // egui's sizing pass of a new window measures them 2 points short
+-        if !ui.is_sizing_pass() && (below - reserved).abs() > 0.5 {
++        // egui's sizing pass of a new window measures them 2 points short.
++        // Rows taller than the room kept for them by any fraction are taken
++        // at once: the window follows its content, so a fraction left out
++        // grew it by that much at every frame (#4161, at an interface scale
++        // under 1, where the rows' heights fall between whole points). Rows
++        // shorter by up to one pixel only leave a sliver, and are kept, so
++        // the measure does not flip between two pixel roundings.
++        let pixel = 1.0 / ui.ctx().pixels_per_point();
++        if !ui.is_sizing_pass() && (below > reserved + 0.01 || below < reserved - pixel.max(0.5)) {
+             ui.ctx().data_mut(|d| d.insert_temp(below_id, below));
+             ui.ctx().request_discard("appearance rows below the list changed height");
+         }

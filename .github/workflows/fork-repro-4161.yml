@@ -1,0 +1,39 @@
+# Fork only: runs the Appearance window height test at several interface
+# scales, on main as it is, with the candidate fix, and with another open
+# pull request's Appearance change, to see which one stops the growth.
+name: Fork repro 4161
+
+on:
+  push:
+    branches: [test/appearance-4161-repro]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  repro:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [main, fix-4161, other-pr-appearance]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
+      - name: Rust
+        run: rustup toolchain install --profile minimal --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: repro-4161
+      - name: Apply the variant
+        if: matrix.variant != 'main'
+        run: git apply .github/fork-patches/${{ matrix.variant }}.patch
+      - name: Tests
+        run: cargo test --profile ci --workspace --locked -- the_window_keeps_its_height narrow_window_keeps_its_height outfit_list_keeps_its_position worn_tab_keeps_its_size floater_stays_compact

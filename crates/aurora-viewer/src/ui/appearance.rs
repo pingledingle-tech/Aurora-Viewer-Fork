@@ -3364,6 +3364,47 @@ mod tests {
         assert!(st.save_as.is_none());
     }
 
+    /// #4161: at an interface scale under 1 the Outfits tab grew the window
+    /// by itself, frame after frame, down to the screen's edge and then up.
+    /// The rows beneath the list come out a fraction of a point taller than
+    /// the room kept for them once laid on the pixel grid, and a difference
+    /// under half a point was never taken: the window followed its content
+    /// by that fraction at every frame.
+    #[test]
+    fn the_window_keeps_its_height_at_an_interface_scale_under_one() {
+        for ppp in [0.75, 0.8, 0.9, 1.0, 1.25] {
+            for tab in 0..3 {
+                let ctx = egui::Context::default();
+                ctx.set_pixels_per_point(ppp);
+                crate::theme::Theme::default().apply(&ctx, 1.0);
+                let _icons = icons::Icons::load(&ctx, None);
+                let mut world = wardrobe(40);
+                let mut st = AppearanceUi::default();
+                st.open(tab, false);
+                let area = |ctx: &egui::Context| ctx.memory(|m| m.area_rect(egui::Id::unique("appearance"))).expect("floater");
+                for _ in 0..10 {
+                    draw(&ctx, &mut world, &mut st, None);
+                }
+                let before = area(&ctx);
+                let mut heights = Vec::new();
+                for _ in 0..120 {
+                    draw(&ctx, &mut world, &mut st, None);
+                    heights.push(area(&ctx).height());
+                }
+                let after = area(&ctx);
+                assert!(
+                    after.height() <= before.height() + 1.0 / ppp + 0.01,
+                    "scale {ppp}, tab {tab}: {before:?} -> {after:?}"
+                );
+                assert!(
+                    heights[60..].windows(2).all(|w| w[0] == w[1]),
+                    "scale {ppp}, tab {tab}: still changing {:?}",
+                    &heights[60..]
+                );
+            }
+        }
+    }
+
     /// The list used to take the window's height minus a fixed guess of the
     /// rows beneath it; once those rows wrapped (a narrow window, French
     /// labels) the window grew to fit them, the list took the new room, and
