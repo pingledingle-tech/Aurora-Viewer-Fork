@@ -1707,7 +1707,8 @@ fn the_stock_sit_stays_to_the_simulator_and_its_stop_ends_the_ao_sit() {
         let mut f = frame(&raw);
         f.on_object = true;
         let (pose, cmd) = r.update(Some(&set), f, start, |_| true, |_| 0);
-        assert_eq!(cmd, vec![(sit_override, true), (SIT_GENERIC, true)], "the stock sit is not stopped");
+        // the base sit starts before the set's sit (#5767)
+        assert_eq!(cmd, vec![(SIT_GENERIC, true), (sit_override, true)], "the stock sit is not stopped");
         assert!(
             !pose.iter().any(|a| a.id == State::Sitting.motion()),
             "nor drawn under the AO's sit"
