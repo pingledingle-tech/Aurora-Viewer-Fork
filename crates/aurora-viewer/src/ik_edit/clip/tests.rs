@@ -4414,8 +4414,16 @@ fn an_animation_layer_alone_never_reaches_the_recorded_clip_or_its_exports() {
     let decoded = aurora_assets::anim::parse_animation_upload(&bytes).expect("read back");
     let skeleton = lib.skeleton.as_ref().expect("avatar skeleton");
     let bvh = aurora_assets::import_animation::encode_bvh(&animation, skeleton, document.fps).expect(".bvh");
-    let bvh = aurora_assets::import_animation::parse_bvh_for_edit(bvh.as_bytes(), skeleton).expect("read back");
-    for (file, joints) in [(".anim", &decoded.joints), (".bvh", &bvh.animation.joints)] {
+    // a .bvh at rest throughout has no moving joint, so the reader refuses
+    // it: that alone shows the layer's turns did not reach it
+    let bvh_joints = match aurora_assets::import_animation::parse_bvh_for_edit(bvh.as_bytes(), skeleton) {
+        Ok(bvh) => bvh.animation.joints,
+        Err(error) => {
+            assert!(format!("{error:?}").contains("no moving"), ".bvh read back: {error:?}");
+            Vec::new()
+        }
+    };
+    for (file, joints) in [(".anim", &decoded.joints), (".bvh", &bvh_joints)] {
         for name in ANIMATED {
             let bone = rig.names[name];
             let keys: Vec<_> = joints.iter().filter(|j| j.joint_name == name).flat_map(|j| &j.rot_keys).collect();
