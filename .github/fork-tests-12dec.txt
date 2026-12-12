@@ -1,0 +1,1 @@
+blender_live_shape an_animation_layer_alone touching_every_joint_over_an_animation edits_follow_the_animation_under_them
