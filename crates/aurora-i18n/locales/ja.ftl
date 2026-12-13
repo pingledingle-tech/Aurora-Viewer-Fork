@@ -6840,6 +6840,10 @@ ui-bars-quit-aurora-viewer = Auroraビューアを終了
 ui-options-camera-exit-with-mouse-wheel = マウスホイールで解除
 ui-contacts-leave-group = グループを脱退
 ui-contacts-leave-group-2 = グループ「{ $n }」を脱退しますか？
+ui-contacts-leave-group-fee = グループ「{ $n }」を脱退しますか？
+    現在、このグループに再び参加するには L$ { $fee } の参加費用がかかります。
+ui-contacts-leave-group-no-fee = グループ「{ $n }」を脱退しますか？
+    現在、このグループに再び参加するための費用はかかりません。
 ui-inventory-controls-exit-linked-mode = リンクモードを終了
 ui-inventory-controls-clear-filters = フィルタをクリア
 ui-options-shortcuts = ショートカット

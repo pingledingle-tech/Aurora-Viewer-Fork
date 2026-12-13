@@ -28,6 +28,9 @@
 //   newview/roles_constants.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/notifications.xml
+//     no copyright line in its header: the sources' authors
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -383,8 +386,13 @@ impl ContactsUi {
         self.dialog = Some(Dialog::OfferTeleport { to, message });
     }
 
-    /// "Quit" of any group menu (GroupLeaveConfirmMember).
-    pub fn ask_leave_group(&mut self, id: Uuid) {
+    /// "Quit" of any group menu (GroupLeaveConfirmMember). The group's
+    /// properties are asked for, as LLGroupActions::leave does before its
+    /// confirmation, so that the dialog can tell the fee to join it again.
+    pub fn ask_leave_group(&mut self, world: &mut World, id: Uuid) {
+        if !world.search.groups.contains_key(&id) {
+            world.search.request_group(id);
+        }
         self.dialog = Some(Dialog::LeaveGroup(id));
     }
 
@@ -1774,7 +1782,7 @@ fn group_menu(ui: &mut egui::Ui, p: &Palette, world: &mut World, st: &mut Contac
         aurora_i18n::tr!("common-quit"),
         real && world.rlva_can_leave_group(id),
     ) {
-        st.ask_leave_group(id);
+        st.ask_leave_group(world, id);
     }
 }
 
@@ -1819,7 +1827,7 @@ fn group_buttons(ui: &mut egui::Ui, p: &Palette, world: &mut World, st: &mut Con
         world.groups.toggle_favorite(sel);
     }
     if side_button(ui, p, aurora_i18n::tr!("common-quit"), "", real) && world.rlva_can_leave_group(sel) {
-        st.dialog = Some(Dialog::LeaveGroup(sel));
+        st.ask_leave_group(world, sel);
     }
     ui.add_space(6.0);
     // FSFloaterContacts: under the group limit only
@@ -2230,6 +2238,24 @@ pub(super) fn set_color_button(ui: &mut egui::Ui, p: &Palette, id: &str, color: 
     changed.then(|| egui::Rgba::from(Color32::from_rgba_unmultiplied(r, g, b, a)).to_rgba_unmultiplied())
 }
 
+/// The question before leaving a group: with the fee to join it again
+/// (GroupLeaveConfirmMember) or the absence of one
+/// (GroupLeaveConfirmMemberNoFee), as LLGroupActions::
+/// processLeaveGroupDataResponse chooses. Until the group's properties
+/// arrive, the plain question.
+fn leave_group_text(name: &str, fee: Option<i32>) -> String {
+    match fee {
+        Some(fee) if fee > 0 => aurora_i18n::tr!(
+            "ui-contacts-leave-group-fee",
+            n = name.to_string(),
+            fee = aurora_i18n::integer(i64::from(fee))
+        )
+        .to_string(),
+        Some(_) => aurora_i18n::tr!("ui-contacts-leave-group-no-fee", n = name.to_string()).to_string(),
+        None => aurora_i18n::tr!("ui-contacts-leave-group-2", n = name.to_string()).to_string(),
+    }
+}
+
 /// The pending confirmation or prompt, as a modal window.
 fn dialogs(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut ContactsUi, actions: &mut Vec<ContactsAction>) {
     let Some(d) = st.dialog.as_mut() else {
@@ -2279,7 +2305,7 @@ fn dialogs(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut Contact
             let n = world.groups.group(g).map(|g| g.name.clone()).unwrap_or_default();
             (
                 aurora_i18n::tr!("ui-contacts-leave-group"),
-                aurora_i18n::tr!("ui-contacts-leave-group-2", n = n.to_string()),
+                leave_group_text(&n, world.search.groups.get(g).map(|g| g.membership_fee)),
                 aurora_i18n::tr!("common-quit"),
                 false,
             )
@@ -2536,6 +2562,57 @@ mod tests {
     fn one_resident_gets_an_im_and_several_a_conference() {
         assert!(matches!(im_or_conference(&[id(1)]), ContactsAction::Im(one) if one == id(1)));
         assert!(matches!(im_or_conference(&[id(1), id(2)]), ContactsAction::Conference(ids) if ids == vec![id(1), id(2)]));
+    }
+
+    /// GroupLeaveConfirmMember tells the fee to join again, and
+    /// GroupLeaveConfirmMemberNoFee its absence (LLGroupActions::
+    /// processLeaveGroupDataResponse); before the group's properties arrive,
+    /// the plain question.
+    #[test]
+    fn leaving_a_group_tells_the_fee_to_join_it_again() {
+        let fee = leave_group_text("Club", Some(250));
+        assert_eq!(
+            fee,
+            aurora_i18n::tr!(
+                "ui-contacts-leave-group-fee",
+                n = "Club".to_string(),
+                fee = aurora_i18n::integer(250)
+            )
+            .to_string()
+        );
+        assert!(fee.contains("250"), "{fee}");
+        let free = leave_group_text("Club", Some(0));
+        assert_eq!(
+            free,
+            aurora_i18n::tr!("ui-contacts-leave-group-no-fee", n = "Club".to_string()).to_string()
+        );
+        assert_ne!(free, fee);
+        assert_eq!(
+            leave_group_text("Club", None),
+            aurora_i18n::tr!("ui-contacts-leave-group-2", n = "Club".to_string()).to_string()
+        );
+    }
+
+    /// Leaving asks for the group's properties first, as LLGroupActions::
+    /// leave does, unless they are already known.
+    #[test]
+    fn leaving_a_group_asks_for_its_properties_once() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let mut st = ContactsUi::default();
+        st.ask_leave_group(&mut world, id(7));
+        assert!(matches!(st.dialog, Some(Dialog::LeaveGroup(g)) if g == id(7)));
+        let asked = world.search.take_commands();
+        assert!(
+            matches!(asked.as_slice(), [NetCommand::GroupProfileRequest(g)] if *g == id(7)),
+            "{asked:?}"
+        );
+        world.apply(aurora_net::NetEvent::GroupProfile(Box::new(aurora_net::search::GroupProfile {
+            id: id(7),
+            membership_fee: 10,
+            ..Default::default()
+        })));
+        st.ask_leave_group(&mut world, id(7));
+        assert!(world.search.take_commands().is_empty());
     }
 
     #[test]
