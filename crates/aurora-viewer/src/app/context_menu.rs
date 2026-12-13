@@ -1246,7 +1246,7 @@ impl App {
             CtxAction::PinGroup(id) => self.world.groups.toggle_favorite(id),
             CtxAction::LeaveGroup(id) => {
                 if self.world.rlva_can_leave_group(id) {
-                    self.contacts_ui.ask_leave_group(id);
+                    self.contacts_ui.ask_leave_group(&mut self.world, id);
                 }
             }
             CtxAction::GroupChat(id) => {

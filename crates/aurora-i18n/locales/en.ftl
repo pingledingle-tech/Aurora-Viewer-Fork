@@ -6932,6 +6932,10 @@ ui-bars-quit-aurora-viewer = Quit Aurora Viewer
 ui-options-camera-exit-with-mouse-wheel = Exit with mouse wheel
 ui-contacts-leave-group = Leave group
 ui-contacts-leave-group-2 = Leave group “{ $n }”?
+ui-contacts-leave-group-fee = Leave group “{ $n }”?
+    Currently, the fee to join this group again is L${ $fee }.
+ui-contacts-leave-group-no-fee = Leave group “{ $n }”?
+    There is currently no fee to join this group again.
 ui-inventory-controls-exit-linked-mode = Exit linked mode
 ui-inventory-controls-clear-filters = Clear the filters
 ui-options-shortcuts = Shortcuts
