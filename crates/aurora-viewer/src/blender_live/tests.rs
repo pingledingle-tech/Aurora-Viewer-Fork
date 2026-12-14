@@ -1689,6 +1689,296 @@ fn blender_lods_transport_negotiates_ignores_stale_results_and_keeps_live_revisi
     drop(owner);
 }
 
+// Live poses over LiveMesh (pose.rs).
+
+/// A pose saved by PinglyMotion's own test: the left forearm turned on frame 5.
+const POSE_BVH: &str = include_str!("pose_test.bvh");
+
+fn pose_skeleton() -> aurora_assets::Skeleton {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/character/avatar_skeleton.xml");
+    aurora_assets::Skeleton::parse(&std::fs::read(path).expect("avatar_skeleton.xml")).expect("skeleton")
+}
+
+#[test]
+fn live_pose_hmac_matches_rfc_4231() {
+    // RFC 4231, test case 2
+    let mac = pose::hmac_sha256(b"Jefe", b"what do ya want for nothing?");
+    assert_eq!(pose::hex(&mac), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+    // test case 6: a key longer than the block is hashed first
+    let mac = pose::hmac_sha256(&[0xaa; 131], b"Test Using Larger Than Block-Size Key - Hash Key First");
+    assert_eq!(pose::hex(&mac), "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
+    let key = [7; 32];
+    let challenge = [9; 32];
+    assert!(pose::verify(&key, &challenge, &pose::hex(&pose::hmac_sha256(&key, &challenge))));
+    assert!(!pose::verify(
+        &key,
+        &challenge,
+        &pose::hex(&pose::hmac_sha256(&[8; 32], &challenge))
+    ));
+    assert!(!pose::verify(&key, &challenge, "zz"));
+    assert!(!pose::verify(&key, &challenge, ""));
+}
+
+#[test]
+fn live_pose_messages_are_told_apart_from_meshes() {
+    assert_eq!(
+        pose::parse(br#"{"type":"auth","client":"PinglyMotion 0.3","response":"ab"}"#),
+        Some(Ok(pose::Message::Auth {
+            client: Some("PinglyMotion 0.3".into()),
+            response: "ab".into(),
+            nonce: None
+        }))
+    );
+    let nonce = "00".repeat(16);
+    assert_eq!(
+        pose::parse(format!(r#"{{"type":"auth","response":"ab","nonce":"{nonce}"}}"#).as_bytes()),
+        Some(Ok(pose::Message::Auth {
+            client: None,
+            response: "ab".into(),
+            nonce: Some(nonce)
+        }))
+    );
+    // a nonce that is too short, too long or not hex is refused, not ignored
+    for bad in ["", "00", "zz", &"00".repeat(15), &"00".repeat(65)] {
+        let message = format!(r#"{{"type":"auth","response":"ab","nonce":"{bad}"}}"#);
+        assert!(matches!(pose::parse(message.as_bytes()), Some(Err(_))), "nonce {bad:?}");
+    }
+    assert_eq!(
+        pose::parse(br#"{"type":"pose-bvh","bvh":"HIERARCHY"}"#),
+        Some(Ok(pose::Message::Pose("HIERARCHY".into())))
+    );
+    assert!(matches!(pose::parse(br#"{"type":"pose-bvh"}"#), Some(Err(_))));
+    assert!(matches!(pose::parse(br#"{"type":"auth"}"#), Some(Err(_))));
+    // controls, snapshots and garbage go on as before
+    assert_eq!(pose::parse(br#"{"type":"features","features":[]}"#), None);
+    assert_eq!(pose::parse(&serde_json::to_vec(&triangle()).expect("snapshot")), None);
+    assert_eq!(pose::parse(b"LODS{}"), None);
+    assert_eq!(pose::parse(b"not json"), None);
+    let long = format!(r#"{{"type":"auth","client":"{}","response":"ab"}}"#, "x\\u0007".repeat(100));
+    assert!(matches!(pose::parse(long.as_bytes()), Some(Ok(pose::Message::Auth { client: Some(name), .. })) if name == "x".repeat(64)));
+}
+
+#[test]
+fn live_pose_server_proof_answers_the_clients_nonce() {
+    let key = [7; 32];
+    let nonce = "ab".repeat(16);
+    let proof = pose::server_proof(&key, &nonce).expect("valid nonce");
+    // HMAC-SHA256(key, "aurora-hello:" + the nonce bytes), in hex
+    let mut message = b"aurora-hello:".to_vec();
+    message.extend_from_slice(&[0xab; 16]);
+    assert_eq!(proof, pose::hex(&pose::hmac_sha256(&key, &message)));
+    // another key, another nonce and the hello challenge's own answer all differ
+    assert_ne!(Some(proof.clone()), pose::server_proof(&[8; 32], &nonce));
+    assert_ne!(Some(proof.clone()), pose::server_proof(&key, &"cd".repeat(16)));
+    assert_ne!(proof, pose::hex(&pose::hmac_sha256(&key, &[0xab; 16])));
+    // lengths: 16 and 64 bytes are accepted, 15 and 65 and bad hex are not
+    assert!(pose::server_proof(&key, &"00".repeat(64)).is_some());
+    assert!(pose::server_proof(&key, &"00".repeat(15)).is_none());
+    assert!(pose::server_proof(&key, &"00".repeat(65)).is_none());
+    assert!(pose::server_proof(&key, "zz").is_none());
+}
+
+#[test]
+fn live_pose_key_is_the_session_secret() {
+    let link = pose::PoseLink::new(TEST_KEY, pose_skeleton()).expect("64 hex characters");
+    assert_eq!(link.key[0], 0x01);
+    assert_eq!(link.key[31], 0xef);
+    assert!(pose::PoseLink::new("0123", pose_skeleton()).is_none());
+    assert!(pose::PoseLink::new(&"zz".repeat(32), pose_skeleton()).is_none());
+}
+
+fn pose_exchange(stream: &mut TcpStream, reader: &mut BufReader<TcpStream>, bytes: &[u8]) -> Option<serde_json::Value> {
+    stream.write_all(&(bytes.len() as u32).to_le_bytes()).ok()?;
+    stream.write_all(bytes).ok()?;
+    let mut line = String::new();
+    reader.read_line(&mut line).ok().filter(|n| *n > 0)?;
+    serde_json::from_str(&line).ok()
+}
+
+fn pose_connect(port: u16) -> (TcpStream, BufReader<TcpStream>, serde_json::Value) {
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
+    stream.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+    stream.write_all(b"AURPOS1\n").expect("magic");
+    let mut reader = BufReader::new(stream.try_clone().expect("reader"));
+    let mut line = String::new();
+    reader.read_line(&mut line).expect("hello");
+    let hello = serde_json::from_str(&line).expect("hello JSON");
+    (stream, reader, hello)
+}
+
+/// Whether the server closed the connection (a read gives end of file).
+fn pose_closed(reader: &mut BufReader<TcpStream>) -> bool {
+    let mut line = String::new();
+    matches!(reader.read_line(&mut line), Ok(0) | Err(_))
+}
+
+#[test]
+fn live_pose_needs_auth_and_keeps_meshes_working() {
+    let link = Arc::new(pose::PoseLink::new(TEST_KEY, pose_skeleton()).expect("key"));
+    let key = link.key;
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("port");
+    let port = listener.local_addr().expect("address").port();
+    let (shared, thread) = transport::start_listener_with(
+        listener,
+        TEST_KEY.to_owned(),
+        supported(),
+        Default::default(),
+        egui::Context::default(),
+        None,
+        Some(link),
+    )
+    .expect("server");
+    let owner = Server {
+        shared: shared.clone(),
+        thread: Some(thread),
+        _token: None,
+    };
+    let pose = serde_json::to_vec(&serde_json::json!({"type":"pose-bvh","bvh":POSE_BVH})).expect("pose");
+
+    // a pose before auth closes the connection
+    let (mut stream, mut reader, hello) = pose_connect(port);
+    let features = hello["features"].as_array().expect("features");
+    assert!(features.iter().any(|f| f == "auth") && features.iter().any(|f| f == "pose-bvh") && features.iter().any(|f| f == "pose"));
+    let reply = pose_exchange(&mut stream, &mut reader, &pose).expect("reply");
+    assert_eq!(reply["error"], "unauthorized");
+    assert!(pose_closed(&mut reader));
+    assert!(shared.pose.lock().is_none());
+
+    // a wrong key closes the connection
+    let (mut stream, mut reader, hello) = pose_connect(port);
+    let challenge = hello["challenge"].as_str().expect("challenge").to_string();
+    let wrong = pose::hex(&pose::hmac_sha256(&[6; 32], challenge.as_bytes()));
+    let auth = serde_json::to_vec(&serde_json::json!({"type":"auth","client":"Test","response":wrong})).expect("auth");
+    assert_eq!(
+        pose_exchange(&mut stream, &mut reader, &auth).expect("reply")["error"],
+        "unauthorized"
+    );
+    assert!(pose_closed(&mut reader));
+
+    // the right key: poses arrive
+    let (mut stream, mut reader, hello) = pose_connect(port);
+    let challenge = hello["challenge"].as_str().expect("challenge");
+    let challenge: Vec<u8> = (0..challenge.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&challenge[i..i + 2], 16).expect("hex"))
+        .collect();
+    let response = pose::hex(&pose::hmac_sha256(&key, &challenge));
+    let nonce = "ab".repeat(16);
+    let auth = serde_json::to_vec(&serde_json::json!({"type":"auth","client":"PinglyMotion test","response":response,"nonce":nonce}))
+        .expect("auth");
+    let answer = pose_exchange(&mut stream, &mut reader, &auth).expect("reply");
+    assert_eq!(answer["ok"], true);
+    assert_eq!(
+        answer["server_proof"],
+        pose::server_proof(&key, &nonce).expect("proof"),
+        "the server proves it holds the key too"
+    );
+    assert_eq!(shared.status.lock().pose_client.as_deref(), Some("PinglyMotion test"));
+    assert!(shared.pose_notice.load(Ordering::Acquire));
+    assert_eq!(pose_exchange(&mut stream, &mut reader, &pose).expect("reply")["ok"], true);
+    let animation = shared.pose.lock().take().expect("pose");
+    assert!(animation.joints.iter().any(|j| j.joint_name == "mElbowLeft"));
+    let bad = br#"{"type":"pose-bvh","bvh":"not a bvh"}"#;
+    assert_eq!(pose_exchange(&mut stream, &mut reader, bad).expect("reply")["ok"], false);
+    assert!(shared.pose.lock().is_none(), "a bad pose is not applied");
+    let quaternions = br#"{"type":"pose","rotations":{"mHead":[0.0,0.0,0.3826834,0.9238795]}}"#;
+    assert_eq!(pose_exchange(&mut stream, &mut reader, quaternions).expect("reply")["ok"], true);
+    assert!(
+        shared
+            .pose
+            .lock()
+            .take()
+            .expect("pose")
+            .joints
+            .iter()
+            .any(|j| j.joint_name == "mHead")
+    );
+    // a pose connection never takes a mesh: it is refused and closed
+    let snapshot = serde_json::to_vec(&triangle()).expect("snapshot");
+    assert_eq!(pose_exchange(&mut stream, &mut reader, &snapshot).expect("reply")["ok"], false);
+    assert!(pose_closed(&mut reader));
+    assert!(shared.latest.lock().is_none() && shared.pose.lock().is_none());
+    drop(owner);
+}
+
+#[test]
+fn live_pose_is_refused_without_the_skeleton() {
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("port");
+    let port = listener.local_addr().expect("address").port();
+    let (shared, thread) = transport::start_listener(
+        listener,
+        TEST_KEY.to_owned(),
+        supported(),
+        Default::default(),
+        egui::Context::default(),
+        None,
+    )
+    .expect("server");
+    let owner = Server {
+        shared: shared.clone(),
+        thread: Some(thread),
+        _token: None,
+    };
+    let (_stream, mut reader, reply) = pose_connect(port);
+    assert_eq!(reply["ok"], false);
+    assert!(reply.get("challenge").is_none());
+    assert!(pose_closed(&mut reader));
+    assert!(shared.latest.lock().is_none() && shared.pose.lock().is_none());
+    drop(owner);
+}
+
+#[test]
+fn live_pose_quaternions_match_the_bvh_pose() {
+    let skeleton = pose_skeleton();
+    // PinglyMotion's test pose: lForeArm (channels Y, Z, X) turned by x 10, y 20, z 30.
+    let bvh = pose::decode(POSE_BVH, &skeleton).expect("BVH pose");
+    let from_bvh = bvh
+        .joints
+        .iter()
+        .find(|j| j.joint_name == "mElbowLeft")
+        .and_then(|j| j.rot_keys.first())
+        .expect("elbow")
+        .rotation;
+    // the client side: channels applied in their order (right-multiplied, as import_animation.rs), then BVH axes -> SL axes
+    let axis = |v: glam::Vec3, deg: f32| glam::Quat::from_axis_angle(v, deg.to_radians());
+    let q = axis(glam::Vec3::Y, 20.0) * axis(glam::Vec3::Z, 30.0) * axis(glam::Vec3::X, 10.0);
+    let sl = [q.z, q.x, q.y, q.w];
+    let message = serde_json::to_vec(&serde_json::json!({
+        "type": "pose",
+        "rotations": {"lForeArm": sl, "mHead": [0.0, 0.0, 0.0, 1.0], "notAJoint": [0.0, 0.0, 0.0, 1.0]},
+        "positions": {"hip": [0.0, 0.0, 0.1]},
+    }))
+    .expect("pose");
+    let Some(Ok(pose::Message::Quaternions { rotations, positions })) = pose::parse(&message) else {
+        panic!("pose message");
+    };
+    let animation = pose::quaternion_pose(&rotations, &positions, &skeleton).expect("pose");
+    let joint = |name: &str| animation.joints.iter().find(|j| j.joint_name == name);
+    let elbow = joint("mElbowLeft").expect("alias resolved").rot_keys[0].rotation;
+    assert!(elbow.angle_between(from_bvh) < 1e-4, "{elbow:?} vs {from_bvh:?}");
+    assert!(joint("mHead").is_some());
+    assert!(
+        animation.joints.iter().all(|j| j.joint_name != "notAJoint"),
+        "unknown names are skipped"
+    );
+    let pelvis = &joint("mPelvis").expect("pelvis").pos_keys[0];
+    assert!((pelvis.position - glam::Vec3::new(0.0, 0.0, 0.1)).length() < 1e-6);
+
+    let bad = |message: serde_json::Value| {
+        let bytes = serde_json::to_vec(&message).expect("json");
+        match pose::parse(&bytes) {
+            Some(Ok(pose::Message::Quaternions { rotations, positions })) => {
+                pose::quaternion_pose(&rotations, &positions, &skeleton).is_err()
+            }
+            Some(Err(_)) => true,
+            _ => false,
+        }
+    };
+    assert!(bad(serde_json::json!({"type":"pose"})));
+    assert!(bad(serde_json::json!({"type":"pose","rotations":{"mHead":[0.0,0.0,0.0,0.0]}})));
+    assert!(bad(serde_json::json!({"type":"pose","rotations":{"notAJoint":[0.0,0.0,0.0,1.0]}})));
+}
+
 /// A card's time moves only for the object a revision changed.
 #[test]
 fn blender_live_change_times_follow_each_source() {
@@ -1804,4 +2094,403 @@ fn blender_live_placement_changes_are_undone_with_their_prims_and_states() {
     assert!(live.undo.as_ref().expect("toast").expired(at + objects::Undo::SHOWN));
     live.stop();
     assert!(live.undo.is_none());
+}
+
+#[test]
+fn live_pose_read_and_whole_animations_are_parsed() {
+    assert_eq!(pose::parse(br#"{"type":"pose-get"}"#), Some(Ok(pose::Message::PoseGet)));
+    assert_eq!(pose::parse(br#"{"type":"shape-get"}"#), Some(Ok(pose::Message::ShapeGet)));
+    assert_eq!(pose::parse(br#"{"type":"anim-stop"}"#), Some(Ok(pose::Message::AnimStop)));
+    assert_eq!(
+        pose::parse(br#"{"type":"anim","bvh":"HIERARCHY","loop":true,"loop_in":0.5,"loop_out":2.0}"#),
+        Some(Ok(pose::Message::Anim {
+            bvh: "HIERARCHY".into(),
+            looping: true,
+            loop_in: Some(0.5),
+            loop_out: Some(2.0)
+        }))
+    );
+    // no loop given: a one-shot; a loop point out of range is dropped, not trusted
+    assert_eq!(
+        pose::parse(br#"{"type":"anim","bvh":"B","loop_in":-1.0,"loop_out":1e9}"#),
+        Some(Ok(pose::Message::Anim {
+            bvh: "B".into(),
+            looping: false,
+            loop_in: None,
+            loop_out: None
+        }))
+    );
+    assert!(matches!(pose::parse(br#"{"type":"anim"}"#), Some(Err(_))));
+    assert_eq!(
+        pose::parse(br#"{"type":"anim-play","time":1.25,"playing":false}"#),
+        Some(Ok(pose::Message::AnimPlay {
+            time: 1.25,
+            playing: false
+        }))
+    );
+    assert_eq!(
+        pose::parse(br#"{"type":"anim-play","time":0}"#),
+        Some(Ok(pose::Message::AnimPlay { time: 0.0, playing: true }))
+    );
+    for bad in [
+        &br#"{"type":"anim-play"}"#[..],
+        br#"{"type":"anim-play","time":-2}"#,
+        br#"{"type":"anim-play","time":99999}"#,
+    ] {
+        assert!(matches!(pose::parse(bad), Some(Err(_))), "{}", String::from_utf8_lossy(bad));
+    }
+    // only a whole animation may be longer than a pose message
+    let long_pose = format!(r#"{{"type":"pose-bvh","bvh":"{}"}}"#, "x".repeat(pose::MAX_MESSAGE));
+    assert!(matches!(pose::parse(long_pose.as_bytes()), Some(Err(_))));
+    let long_anim = format!(r#"{{"type":"anim","bvh":"{}"}}"#, "x".repeat(pose::MAX_MESSAGE));
+    assert!(matches!(pose::parse(long_anim.as_bytes()), Some(Ok(pose::Message::Anim { .. }))));
+}
+
+#[test]
+fn live_whole_animation_keeps_the_tools_loop_within_its_length() {
+    let skeleton = pose_skeleton();
+    let animation = pose::decode_anim(POSE_BVH, &skeleton, true, Some(0.25), Some(100.0)).expect("animation");
+    assert!(animation.looping && animation.ends_after.is_none());
+    assert_eq!(animation.loop_out, animation.duration, "a loop past the end ends at the end");
+    assert_eq!(animation.loop_in, 0.25_f32.min(animation.duration));
+    assert_eq!((animation.ease_in, animation.ease_out), (0.0, 0.0));
+    assert!(animation.joints.iter().any(|j| j.joint_name == "mElbowLeft"));
+    let once = pose::decode_anim(POSE_BVH, &skeleton, false, None, None).expect("animation");
+    assert!(!once.looping && once.loop_in == 0.0 && once.loop_out == once.duration);
+    assert!(pose::decode_anim("not a bvh", &skeleton, false, None, None).is_err());
+}
+
+#[test]
+fn live_playback_clock_follows_the_tools_timeline() {
+    let now = std::time::Instant::now();
+    let later = now + Duration::from_millis(1500);
+    let mut playback = LinkPlayback {
+        id: Uuid::nil(),
+        epoch: now,
+        offset: 1.0,
+        since: now,
+        playing: true,
+        duration: 2.0,
+        looping: false,
+    };
+    // a one-shot holds its last frame
+    assert!((playback.position(later) - 2.0).abs() < 1e-5);
+    // a loop runs on: the motion wraps it
+    playback.looping = true;
+    assert!((playback.position(later) - 2.5).abs() < 1e-5);
+    // held: it stays where the tool put it
+    playback.playing = false;
+    assert!((playback.position(later) - 1.0).abs() < 1e-5);
+}
+
+/// Connects as a pose tool and proves the key; the reader stays usable.
+fn pose_authenticated(port: u16, key: &[u8; 32]) -> (TcpStream, BufReader<TcpStream>, serde_json::Value) {
+    let (mut stream, mut reader, hello) = pose_connect(port);
+    let challenge = hello["challenge"].as_str().expect("challenge");
+    let challenge: Vec<u8> = (0..challenge.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&challenge[i..i + 2], 16).expect("hex"))
+        .collect();
+    let response = pose::hex(&pose::hmac_sha256(key, &challenge));
+    let auth = serde_json::to_vec(&serde_json::json!({"type":"auth","client":"Test","response":response})).expect("auth");
+    assert_eq!(pose_exchange(&mut stream, &mut reader, &auth).expect("reply")["ok"], true);
+    (stream, reader, hello)
+}
+
+#[test]
+fn live_pose_tool_reads_the_poser_back_and_plays_whole_animations() {
+    let link = Arc::new(pose::PoseLink::new(TEST_KEY, pose_skeleton()).expect("key"));
+    let key = link.key;
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("port");
+    let port = listener.local_addr().expect("address").port();
+    let (shared, thread) = transport::start_listener_with(
+        listener,
+        TEST_KEY.to_owned(),
+        supported(),
+        Default::default(),
+        egui::Context::default(),
+        None,
+        Some(link),
+    )
+    .expect("server");
+    let owner = Server {
+        shared: shared.clone(),
+        thread: Some(thread),
+        _token: None,
+    };
+    let anim = serde_json::to_vec(&serde_json::json!({"type":"anim","bvh":POSE_BVH,"loop":true})).expect("anim");
+
+    // neither reading back nor an animation before auth
+    let (mut stream, mut reader, hello) = pose_connect(port);
+    let features = hello["features"].as_array().expect("features");
+    assert!(features.iter().any(|f| f == "pose-read") && features.iter().any(|f| f == "anim"));
+    assert!(features.iter().any(|f| f == "shape-read"));
+    assert_eq!(
+        pose_exchange(&mut stream, &mut reader, br#"{"type":"pose-get"}"#).expect("reply")["error"],
+        "unauthorized"
+    );
+    assert!(pose_closed(&mut reader));
+    // nor the avatar's shape
+    let (mut stream, mut reader, _) = pose_connect(port);
+    assert_eq!(
+        pose_exchange(&mut stream, &mut reader, br#"{"type":"shape-get"}"#).expect("reply")["error"],
+        "unauthorized"
+    );
+    assert!(pose_closed(&mut reader));
+    let (mut stream, mut reader, _) = pose_connect(port);
+    assert_eq!(
+        pose_exchange(&mut stream, &mut reader, &anim).expect("reply")["error"],
+        "unauthorized"
+    );
+    assert!(pose_closed(&mut reader));
+    // what a closed connection leaves: a Stop, nothing loaded
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(shared.link_anim.lock().drain(..).all(|c| matches!(c, LinkAnim::Stop)));
+
+    let (mut stream, mut reader, _) = pose_authenticated(port, &key);
+    // the frame answers with the Poser's export
+    let frame = {
+        let shared = shared.clone();
+        std::thread::spawn(move || {
+            for _ in 0..300 {
+                if shared.pose_request.swap(false, Ordering::AcqRel) {
+                    *shared.pose_answer.lock() = Some(Ok("HIERARCHY\nROOT hip".into()));
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            false
+        })
+    };
+    let answer = pose_exchange(&mut stream, &mut reader, br#"{"type":"pose-get"}"#).expect("reply");
+    assert!(frame.join().expect("frame"), "the frame was asked");
+    assert_eq!(answer["ok"], true);
+    assert_eq!(answer["bvh"], "HIERARCHY\nROOT hip");
+    // the frame's refusal (no Poser) reaches the tool as an error
+    let frame = {
+        let shared = shared.clone();
+        std::thread::spawn(move || {
+            for _ in 0..300 {
+                if shared.pose_request.swap(false, Ordering::AcqRel) {
+                    *shared.pose_answer.lock() = Some(Err("no poser".into()));
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        })
+    };
+    let answer = pose_exchange(&mut stream, &mut reader, br#"{"type":"pose-get"}"#).expect("reply");
+    frame.join().expect("frame");
+    assert_eq!((answer["ok"].as_bool(), answer["error"].as_str()), (Some(false), Some("no poser")));
+
+    // the avatar's shape: the frame's Appearance to XML text and what it left out
+    let frame = {
+        let shared = shared.clone();
+        std::thread::spawn(move || {
+            for _ in 0..300 {
+                if shared.shape_request.swap(false, Ordering::AcqRel) {
+                    *shared.shape_answer.lock() = Some(Ok(super::ShapeAnswer {
+                        xml: "<linden_genepool version=\"1.0\"/>".into(),
+                        left_out: 2,
+                    }));
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            false
+        })
+    };
+    let answer = pose_exchange(&mut stream, &mut reader, br#"{"type":"shape-get"}"#).expect("reply");
+    assert!(frame.join().expect("frame"), "the frame was asked");
+    assert_eq!(answer["ok"], true);
+    assert_eq!(answer["xml"], "<linden_genepool version=\"1.0\"/>");
+    assert_eq!(answer["left_out"], 2);
+    // not ready yet: the frame's reason reaches the tool
+    let frame = {
+        let shared = shared.clone();
+        std::thread::spawn(move || {
+            for _ in 0..300 {
+                if shared.shape_request.swap(false, Ordering::AcqRel) {
+                    *shared.shape_answer.lock() = Some(Err("not ready".into()));
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        })
+    };
+    let answer = pose_exchange(&mut stream, &mut reader, br#"{"type":"shape-get"}"#).expect("reply");
+    frame.join().expect("frame");
+    assert_eq!((answer["ok"].as_bool(), answer["error"].as_str()), (Some(false), Some("not ready")));
+
+    // a whole animation, then where it stands, then its end
+    assert_eq!(pose_exchange(&mut stream, &mut reader, &anim).expect("reply")["ok"], true);
+    assert_eq!(
+        pose_exchange(&mut stream, &mut reader, br#"{"type":"anim-play","time":0.5,"playing":true}"#).expect("reply")["ok"],
+        true
+    );
+    assert_eq!(
+        pose_exchange(&mut stream, &mut reader, br#"{"type":"anim-stop"}"#).expect("reply")["ok"],
+        true
+    );
+    let commands: Vec<_> = shared.link_anim.lock().drain(..).collect();
+    assert!(
+        matches!(&commands[..], [LinkAnim::Load(a), LinkAnim::Play { time, playing: true }, LinkAnim::Stop] if a.looping && (*time - 0.5).abs() < 1e-6)
+    );
+    let bad = br#"{"type":"anim","bvh":"not a bvh"}"#;
+    assert_eq!(pose_exchange(&mut stream, &mut reader, bad).expect("reply")["ok"], false);
+    assert!(shared.link_anim.lock().is_empty(), "a bad animation is not played");
+    // the tool goes away: whatever it played stops
+    drop(stream);
+    drop(reader);
+    for _ in 0..100 {
+        if !shared.link_anim.lock().is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(matches!(shared.link_anim.lock().pop_front(), Some(LinkAnim::Stop)));
+    drop(owner);
+}
+
+#[test]
+fn live_pose_target_is_parsed() {
+    assert_eq!(
+        pose::parse(br#"{"type":"target","target":"animesh"}"#),
+        Some(Ok(pose::Message::Target(pose::PoseTarget::Animesh)))
+    );
+    assert_eq!(
+        pose::parse(br#"{"type":"target","target":"avatar"}"#),
+        Some(Ok(pose::Message::Target(pose::PoseTarget::Avatar)))
+    );
+    assert!(matches!(pose::parse(br#"{"type":"target"}"#), Some(Err(_))));
+    assert!(matches!(pose::parse(br#"{"type":"target","target":"someone"}"#), Some(Err(_))));
+}
+
+/// `target` (`pose-target`): only after auth; the frame's answer reaches the
+/// tool, an accepted Animesh takes the next poses, a refusal changes nothing,
+/// and a tool that goes away leaves the next one on the user's own avatar.
+#[test]
+fn live_pose_tool_chooses_its_target() {
+    let link = Arc::new(pose::PoseLink::new(TEST_KEY, pose_skeleton()).expect("key"));
+    let key = link.key;
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("port");
+    let port = listener.local_addr().expect("address").port();
+    let (shared, thread) = transport::start_listener_with(
+        listener,
+        TEST_KEY.to_owned(),
+        supported(),
+        Default::default(),
+        egui::Context::default(),
+        None,
+        Some(link),
+    )
+    .expect("server");
+    let owner = Server {
+        shared: shared.clone(),
+        thread: Some(thread),
+        _token: None,
+    };
+    let animesh = br#"{"type":"target","target":"animesh"}"#;
+
+    let (mut stream, mut reader, hello) = pose_connect(port);
+    assert!(hello["features"].as_array().expect("features").iter().any(|f| f == "pose-target"));
+    assert_eq!(
+        pose_exchange(&mut stream, &mut reader, animesh).expect("reply")["error"],
+        "unauthorized"
+    );
+    assert!(pose_closed(&mut reader));
+
+    // the frame stands in for `answer_target`: a refusal, then an Animesh
+    let frame = |shared: Arc<Shared>, answer: Result<(Uuid, String), String>| {
+        std::thread::spawn(move || {
+            for _ in 0..300 {
+                if let Some(target) = shared.target_request.lock().take() {
+                    if let Ok((subject, _)) = &answer {
+                        *shared.pose_subject.lock() = *subject;
+                    }
+                    *shared.target_answer.lock() = Some(answer);
+                    return Some(target);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            None
+        })
+    };
+    let (mut stream, mut reader, _) = pose_authenticated(port, &key);
+    let asked = frame(shared.clone(), Err("no animesh".into()));
+    let answer = pose_exchange(&mut stream, &mut reader, animesh).expect("reply");
+    assert_eq!(asked.join().expect("frame"), Some(pose::PoseTarget::Animesh));
+    assert_eq!(
+        (answer["ok"].as_bool(), answer["error"].as_str()),
+        (Some(false), Some("no animesh"))
+    );
+    assert!(shared.pose_subject.lock().is_nil(), "a refusal leaves the avatar");
+
+    let pet = Uuid::from_u128(0x5e7);
+    let asked = frame(shared.clone(), Ok((pet, "Pet".into())));
+    let answer = pose_exchange(&mut stream, &mut reader, animesh).expect("reply");
+    assert_eq!(asked.join().expect("frame"), Some(pose::PoseTarget::Animesh));
+    assert_eq!((answer["ok"].as_bool(), answer["name"].as_str()), (Some(true), Some("Pet")));
+    assert_eq!(*shared.pose_subject.lock(), pet);
+
+    // the tool goes away: the next one starts on the avatar
+    drop(stream);
+    drop(reader);
+    for _ in 0..100 {
+        if shared.pose_subject.lock().is_nil() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(shared.pose_subject.lock().is_nil());
+    drop(owner);
+}
+
+#[test]
+fn live_animation_queue_drops_old_positions_but_never_a_load_or_stop() {
+    let shared = Shared::default();
+    shared.push_link_anim(LinkAnim::Stop);
+    for i in 0..40 {
+        shared.push_link_anim(LinkAnim::Play {
+            time: i as f32,
+            playing: true,
+        });
+    }
+    let queue = shared.link_anim.lock();
+    assert!(queue.len() <= 16);
+    assert!(matches!(queue.front(), Some(LinkAnim::Stop)));
+    assert!(matches!(queue.back(), Some(LinkAnim::Play { time, .. }) if *time == 39.0));
+}
+
+/// `shape-get` answers with the user's own avatar exactly as Appearance to XML
+/// saves it, and refuses before the appearance has arrived or for another agent.
+#[test]
+fn live_pose_shape_answer_is_the_own_appearance_xml() {
+    use crate::scene::avatar::AvatarLibrary;
+    use aurora_net::{AvatarAppearance, NetEvent};
+    let mut world = crate::world::World::new(std::sync::Arc::new(AvatarLibrary::load()));
+    assert!(super::shape_answer(&world).is_err(), "no agent yet");
+    world.agent_id = uuid::Uuid::from_u128(1);
+    assert!(super::shape_answer(&world).is_err(), "no appearance yet");
+    world.apply(NetEvent::Appearance(AvatarAppearance {
+        avatar_id: world.agent_id,
+        visual_params: world.avatar_lib.shape_params.values_with(&[(33, 0.8), (80, 1.0)]),
+        texture_entry: None,
+        cof_version: 0,
+        appearance_version: 1,
+        hover_height: 0.0,
+        attachments: Vec::new(),
+    }));
+    let answer = super::shape_answer(&world).expect("ready");
+    let expected = crate::world::appearance_xml::Snapshot::own(&world)
+        .expect("snapshot")
+        .bytes()
+        .expect("bytes");
+    assert_eq!(answer.xml.as_bytes(), &expected[..]);
+    assert_eq!(answer.left_out, 0);
+    assert!(answer.xml.contains("<bone name=\"mPelvis\""));
+    assert!(!answer.xml.contains(&world.agent_id.to_string()));
+    // another agent: nothing
+    world.agent_id = uuid::Uuid::from_u128(2);
+    assert!(super::shape_answer(&world).is_err());
 }
