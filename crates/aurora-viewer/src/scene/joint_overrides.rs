@@ -220,6 +220,34 @@ mod tests {
         assert_eq!(removed.local_pos, initial.local_pos);
     }
 
+    /// @adjustheight measures against the skeleton's pelvis-to-foot
+    /// (LLAvatarAppearance::computeBodySize), with mesh joint overrides,
+    /// not half the agent's size (#5637).
+    #[test]
+    fn pelvis_to_foot_is_the_skeletons_leg_with_mesh_overrides() {
+        let (mut scene, mut world, wearer) = fixture();
+        let owner = crate::demo::DEMO_AGENT;
+        let rig = world.avatar_lib.rig.clone();
+        let now = Instant::now();
+        assert_eq!(scene.pelvis_to_foot(&owner), None, "known once the skeleton is built");
+        let (base, _) = scene.skeleton_of(&world, owner, wearer, now);
+        let leg = scene.pelvis_to_foot(&owner).expect("built");
+        assert_eq!(leg, shape::body_size(&rig, &base.local_pos, &base.scale).0);
+        let half_size = world.objects.get(wearer).expect("avatar").scale.z * 0.5;
+        assert!((leg - half_size).abs() > 0.05, "leg {leg} vs half size {half_size}");
+        // Firestorm's RLV_BHVR_ADJUSTHEIGHT: (height - pelvis_to_foot) * factor + offset
+        let hover = crate::world::rlva::camera::height_offset("1.16;1.2;0", leg).expect("valid");
+        assert!((hover - (1.16 - leg) * 1.2).abs() < 1e-5);
+
+        // A mesh that lowers the knee lengthens the leg it measures.
+        mesh(&mut world, 9401, 11);
+        let knee = base.local_pos[rig.names["mKneeLeft"]] - Vec3::Z * 0.1;
+        scene.meshes.insert_demo_skin(Uuid::from_u128(11), skin(&[("mKneeLeft", knee)], true, 0.0));
+        scene.skeleton_of(&world, owner, wearer, now);
+        let longer = scene.pelvis_to_foot(&owner).expect("rebuilt");
+        assert!((longer - leg - 0.1).abs() < 0.02, "leg {leg} -> {longer}");
+    }
+
     #[test]
     fn attachment_parity_pelvis_translation_and_fixup_follow_standing_and_seated_roots() {
         let (mut scene, mut world, wearer) = fixture();
