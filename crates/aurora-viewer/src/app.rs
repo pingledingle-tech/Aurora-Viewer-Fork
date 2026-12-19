@@ -21660,6 +21660,7 @@ impl App {
                             now: Instant::now(),
                         }),
                         self.look_hover.and_then(|(idx, _)| idx),
+                        &mut self.emoji,
                     )
                 };
                 let tg = crate::frame_profile::step("tags_names", tg);
@@ -21745,7 +21746,7 @@ impl App {
                 );
                 let tg = crate::frame_profile::step("tags_hover", tg);
                 aurora_render::end_world_labels(&ctx);
-                ui::hud::draw_attachments(&ctx, &self.world, &self.scene);
+                ui::hud::draw_attachments(&ctx, &self.world, &self.scene, &mut self.emoji);
                 if self.demo && crate::demo::floating_text::scenario() {
                     crate::demo::floating_text::guides(&ctx, &self.world, &self.scene);
                 }
