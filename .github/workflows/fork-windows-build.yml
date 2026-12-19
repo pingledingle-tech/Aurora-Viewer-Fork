@@ -8,7 +8,7 @@ name: Fork Windows test build
 
 on:
   push:
-    branches: [build/aurora-samletest-19dec-kveld]
+    branches: [build/aurora-livelink-19dec]
   workflow_dispatch:
 
 permissions:
@@ -61,8 +61,9 @@ jobs:
         shell: pwsh
         run: cargo test --workspace --locked
 
-  # Fork only: the tests of this evening's fixes on Linux, and proof that the
-  # two new FK-choice tests fail without their fix.
+  # Fork only: the LiveMesh and Poser tests on Linux, a quicker first answer
+  # for the live-pose link (PinglyMotion's AURPOS1 handshake and the Blender
+  # add-on's AURBLD2 handshake on the same port).
   linux-tests:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -79,16 +80,6 @@ jobs:
         run: rustup toolchain install --profile minimal --no-self-update
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: fork-tests-19dec-kveld
+          key: fork-livelink-19dec
       - name: Tests
-        run: cargo test --profile ci --workspace --locked -- ik_edit impostors
-      - name: The new tests fail without the fixes
-        run: |
-          git show 6bdb0e6b8ffc51e453f3800208db2cfba9098261 -- crates/aurora-viewer/src/ik_edit.rs crates/aurora-viewer/src/ik_edit/clip/together.rs | git apply -R
-          git status --short
-          for t in a_symmetric_edit_gives_the_mirror_joint_the_fk_choice location_keying_leaves_the_fk_choices_of_the_mirror_and_the_followers_alone; do
-            if cargo test --profile ci --workspace --locked -- "$t"; then
-              echo "::error::$t passed without its fix"; exit 1
-            fi
-            echo "$t fails without its fix, as expected"
-          done
+        run: cargo test --profile ci --workspace --locked -- blender_live ik_edit
