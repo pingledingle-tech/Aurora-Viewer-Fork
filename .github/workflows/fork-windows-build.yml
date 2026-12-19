@@ -1,0 +1,94 @@
+# Test build of this fork for Windows, on every push to a fork test build
+# branch (or by hand from the Actions tab). After the zip is uploaded it runs
+# the same checks as scripts/check.ps1: formatting, clippy and every test.
+# It is a development build (Git distance after the newest tag): it never
+# checks for updates, so it does not replace itself with an official release.
+# The zip is kept 14 days under the run's Artifacts.
+name: Fork Windows test build
+
+on:
+  push:
+    branches: [build/aurora-samletest-19dec-kveld]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # the version is read from the tags; a fork may not have them all
+      - name: Upstream tags
+        shell: pwsh
+        run: git fetch --tags --force https://github.com/Aurora-Viewer/Aurora-Viewer.git
+      - name: Rust stable
+        run: rustup update stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build
+        shell: pwsh
+        run: cargo build --release --locked -p aurora-viewer --features xr-static-loader
+      - name: LiveMesh tests
+        shell: pwsh
+        run: cargo test --workspace --locked blender_live
+      - name: Package
+        shell: pwsh
+        run: |
+          $dir = "Aurora-Viewer-fork-windows-x64"
+          ./scripts/package.ps1 -Exe target/release/aurora-viewer.exe -Out $dir
+          & target/release/aurora-viewer.exe --version
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Aurora-Viewer-fork-windows-x64
+          path: Aurora-Viewer-fork-windows-x64
+          if-no-files-found: error
+          retention-days: 14
+      - name: Formatting (rustfmt)
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: All tests
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: cargo test --workspace --locked
+
+  # Fork only: the tests of this evening's fixes on Linux, and proof that the
+  # two new FK-choice tests fail without their fix.
+  linux-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
+      - name: Rust
+        run: rustup toolchain install --profile minimal --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: fork-tests-19dec-kveld
+      - name: Tests
+        run: cargo test --profile ci --workspace --locked -- ik_edit impostors
+      - name: The new tests fail without the fixes
+        run: |
+          git show 6bdb0e6b8ffc51e453f3800208db2cfba9098261 -- crates/aurora-viewer/src/ik_edit.rs crates/aurora-viewer/src/ik_edit/clip/together.rs | git apply -R
+          git status --short
+          for t in a_symmetric_edit_gives_the_mirror_joint_the_fk_choice location_keying_leaves_the_fk_choices_of_the_mirror_and_the_followers_alone; do
+            if cargo test --profile ci --workspace --locked -- "$t"; then
+              echo "::error::$t passed without its fix"; exit 1
+            fi
+            echo "$t fails without its fix, as expected"
+          done
