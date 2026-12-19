@@ -45,6 +45,7 @@ pub(super) fn frame(raw: &[PlayingAnimation]) -> Frame<'_> {
         seat_animations: false,
         underwater: false,
         region: Some(1),
+        turning: false,
     }
 }
 pub(super) fn signal(state: State, now: Instant) -> PlayingAnimation {
@@ -1886,4 +1887,38 @@ fn the_set_order_is_kept_and_new_sets_follow_by_name() {
     let more = [set(1, "Alpha"), set(3, "Gamma"), set(4, "Delta")];
     let names: Vec<_> = account.ordered(&more).iter().map(|s| s.name.clone()).collect();
     assert_eq!(names, ["Gamma", "Alpha", "Delta"]);
+}
+
+/// A replaced turn is stopped on the region, so the simulator never shows
+/// its end: once the body stops turning, the AO goes back to its stand
+/// instead of holding the turn (#3266).
+#[test]
+fn a_turn_stopped_on_the_region_ends_when_the_body_stops_turning() {
+    let (_, set) = fixture();
+    let mut rt = Runtime::default();
+    let t0 = Instant::now();
+    let at = |ms: u64| t0 + Duration::from_millis(ms);
+    let turn = signal(State::TurningLeft, at(0));
+    let raw = [turn];
+    let mut turning = frame(&raw);
+    turning.turning = true;
+    let (_, changes) = rt.update(Some(&set), turning, at(0), |_| true, |_| 0);
+    assert_eq!(rt.current, Some(State::TurningLeft));
+    assert!(changes.contains(&(State::TurningLeft.motion(), false)), "the stock turn is stopped on the region");
+    // its echo: the turn is gone from the region, the body still turns
+    let mut still = frame(&[]);
+    still.turning = true;
+    rt.update(Some(&set), still, at(100), |_| true, |_| 0);
+    assert_eq!(rt.current, Some(State::TurningLeft), "held while the body turns");
+    // the keys are let go: nothing on the region will say so
+    for ms in [200, 300, 400] {
+        rt.update(Some(&set), frame(&[]), at(ms), |_| true, |_| 0);
+        assert_eq!(rt.current, Some(State::Standing), "at {ms} ms the avatar stands");
+    }
+    // turning again picks the turn up again
+    let again = [signal(State::TurningLeft, at(500))];
+    let mut turning = frame(&again);
+    turning.turning = true;
+    rt.update(Some(&set), turning, at(500), |_| true, |_| 0);
+    assert_eq!(rt.current, Some(State::TurningLeft));
 }
