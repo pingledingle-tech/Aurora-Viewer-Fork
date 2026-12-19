@@ -4,7 +4,6 @@
 //   newview/llhudtext.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//     with changes by minerjr (FS:minerjr, floating text background)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -538,7 +537,7 @@ fn hover_text_emoji_fade_with_the_text() {
     assert!(emoji.available(), "the emoji font is loaded");
     for alpha in [255u8, 128, 40] {
         let color = Color32::from_white_alpha(alpha);
-        let mut frame = |emoji: &mut crate::ui::emoji::Emoji| {
+        let frame = |emoji: &mut crate::ui::emoji::Emoji| {
             let mut output = ctx.run_ui(input(1.0), |ui| {
                 paint(
                     &ui.ctx().layer_painter(egui::LayerId::background()),
