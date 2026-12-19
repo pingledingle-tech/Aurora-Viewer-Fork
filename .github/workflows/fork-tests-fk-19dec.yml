@@ -1,0 +1,47 @@
+# Fork only: runs clippy and the tests of the FK choice for mirror joints
+# and joints picked together, and checks that the new tests fail without the
+# fix (never part of a fix branch or of a pull request to Aurora).
+name: Fork tests FK 19dec
+
+on:
+  push:
+    branches: [test/fk-mirror-group-19dec]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
+      - name: Rust
+        run: rustup toolchain install --profile minimal --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: fork-tests-19dec
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings -A dead-code
+      - name: Tests
+        run: cargo test --profile ci --workspace --locked -- ik_edit
+      - name: The new tests fail without the fixes
+        run: |
+          git show bcc3885f75387692ea065748215e5795dcc28e1d -- crates/aurora-viewer/src/ik_edit/pose.rs crates/aurora-viewer/src/ik_edit/poles.rs crates/aurora-viewer/src/ik_edit/clip/together.rs | git apply -R
+          git status --short
+          for t in the_mirror_joint_keeps_the_fk_choice_made_with_symmetry_on a_joint_picked_with_the_selected_one_remembers_the_mode_it_was_edited_in; do
+            if cargo test --profile ci --workspace --locked -- "$t"; then
+              echo "::error::$t passed without its fix"; exit 1
+            fi
+            echo "$t fails without its fix, as expected"
+          done
