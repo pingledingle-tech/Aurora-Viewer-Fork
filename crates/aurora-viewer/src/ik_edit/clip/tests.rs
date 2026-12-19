@@ -4354,6 +4354,97 @@ fn touching_every_joint_over_an_animation_records_the_touches_only() {
     }
 }
 
+/// AGENTS.md section 2, "Creators' permissions": an inventory animation
+/// used as a layer under the edits (`animations.rs`, any animation item
+/// outside the Trash) is a preview base only. With no edit at all, the new
+/// animation and its exports (.anim and .bvh) hold the rest skeleton, never
+/// the layer's rotations nor its pelvis offset, as Firestorm's poser exports
+/// only the change from the base (FSPoserAnimator::getJointExportRotation).
+#[test]
+fn an_animation_layer_alone_never_reaches_the_recorded_clip_or_its_exports() {
+    let lib = Arc::new(AvatarLibrary::load());
+    let rig = lib.rig.clone();
+    let mut world = World::new(lib.clone());
+    let playing = animation(&rig);
+    let mut positions = rig.local_pos.clone();
+    positions[rig.pelvis] += Vec3::new(0.05, -0.04, 0.2);
+    based(&mut world, &playing, &positions);
+    let shown = frame(&lib, &playing, &positions, &rig.scale);
+    let mut editor = Editor::default();
+    editor.toggle();
+    editor.follow_edit_base(&world);
+    editor.new_clip(&world, &shown);
+    assert!(editor.clip.error.is_none(), "{:?}", editor.clip.error);
+    let document = editor.clip.document.clone().expect("a recorded animation");
+    for name in ANIMATED {
+        let bone = rig.names[name];
+        let key = key_at_start(&editor, bone);
+        assert!(key.dot(rig.local_rot[bone]).abs() > 0.9999, "{name} is at rest");
+        assert!(key.dot(playing[bone]).abs() < 0.99, "{name} leaves the layer out");
+    }
+    for track in &document.tracks {
+        // the pelvis is keyed as its offset from rest, other joints as
+        // their position (native_capture_preserves_…)
+        let rest = if track.bone == rig.pelvis {
+            Vec3::ZERO
+        } else {
+            rig.local_pos[track.bone]
+        };
+        for key in &track.motion.pos_keys {
+            assert!(
+                key.position.abs_diff_eq(rest, 1e-4),
+                "joint {} takes no position from the layer: {:?}",
+                track.bone,
+                key.position
+            );
+        }
+    }
+    // a capture exports nothing until its joints are keyed
+    assert_eq!(document.animation_for_export(false).err(), Some("anim-edit-no-bones"));
+    // every joint keyed as it was captured: the exports hold the rest
+    // skeleton, not the layer
+    let mut document = (*document).clone();
+    for track in &mut document.tracks {
+        track.authored = true;
+    }
+    let animation = document.animation_for_export(false).expect("an exportable animation");
+    assert!(!animation.joints.is_empty());
+    let bytes = aurora_assets::import_animation::encode(&animation).expect(".anim");
+    let decoded = aurora_assets::anim::parse_animation_upload(&bytes).expect("read back");
+    let skeleton = lib.skeleton.as_ref().expect("avatar skeleton");
+    let bvh = aurora_assets::import_animation::encode_bvh(&animation, skeleton, document.fps).expect(".bvh");
+    // a .bvh at rest throughout has no moving joint, so the reader refuses
+    // it: that alone shows the layer's turns did not reach it
+    let bvh_joints = match aurora_assets::import_animation::parse_bvh_for_edit(bvh.as_bytes(), skeleton) {
+        Ok(bvh) => bvh.animation.joints,
+        Err(error) => {
+            assert!(format!("{error:?}").contains("no moving"), ".bvh read back: {error:?}");
+            Vec::new()
+        }
+    };
+    for (file, joints) in [(".anim", &decoded.joints), (".bvh", &bvh_joints)] {
+        for name in ANIMATED {
+            let bone = rig.names[name];
+            let keys: Vec<_> = joints.iter().filter(|j| j.joint_name == name).flat_map(|j| &j.rot_keys).collect();
+            for key in keys {
+                assert!(
+                    key.rotation.dot(rig.local_rot[bone]).abs() > 0.999,
+                    "{file}: {name} is at rest, not the layer's turn"
+                );
+            }
+        }
+        // (a .bvh writes the hip's whole position, the .anim its offset)
+        let pelvis = joints.iter().find(|j| j.joint_name == "mPelvis" && file == ".anim");
+        for key in pelvis.into_iter().flat_map(|j| &j.pos_keys) {
+            assert!(
+                key.position.abs_diff_eq(Vec3::ZERO, 1e-3),
+                "{file}: the pelvis takes no offset from the layer: {:?}",
+                key.position
+            );
+        }
+    }
+}
+
 #[test]
 fn edits_follow_the_animation_under_them_when_it_is_excluded() {
     let lib = Arc::new(AvatarLibrary::load());
