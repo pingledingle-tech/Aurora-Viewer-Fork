@@ -40,7 +40,7 @@ jobs:
         run: |
           git show 17d8fbb200b160567fb5b4782c6966ced2ad6ffd -- crates/aurora-viewer/src/scene/ik.rs | git apply -R
           git show 21d18ceeb2d5ed9435b639b88855a9aff500006f -- crates/aurora-viewer/src/ik_edit.rs crates/aurora-viewer/src/ik_edit/clip/couple.rs crates/aurora-viewer/src/ik_edit/enable.rs crates/aurora-viewer/src/ik_edit/poles.rs crates/aurora-viewer/src/ik_edit/pose.rs | git apply -R
-          git show 4de412531e6bdbf143e2bc361399cfd849256a96 -- crates/aurora-viewer/src/ui/floating_text.rs | git apply -R
+          git show 05a0f9d42d4e25b1f9a6cc249b2b99e59cf9a658 -- crates/aurora-viewer/src/ui/floating_text.rs | git apply -R
           git status --short
           for t in a_face_joint_under_a_mirrored_parent_reaches_its_position_target each_joint_keeps_its_fk_choice_while_others_are_selected hover_text_emoji_fade_with_the_text; do
             if cargo test --profile ci --workspace --locked -- "$t"; then

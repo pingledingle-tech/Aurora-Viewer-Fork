@@ -538,7 +538,11 @@ fn hover_text_emoji_fade_with_the_text() {
     assert!(emoji.available(), "the emoji font is loaded");
     for alpha in [255u8, 128, 40] {
         let color = Color32::from_white_alpha(alpha);
+<<<<<<< HEAD
         let mut frame = |emoji: &mut crate::ui::emoji::Emoji| {
+=======
+        let frame = |emoji: &mut crate::ui::emoji::Emoji| {
+>>>>>>> 05a0f9d42d4e25b1f9a6cc249b2b99e59cf9a658
             let mut output = ctx.run_ui(input(1.0), |ui| {
                 paint(
                     &ui.ctx().layer_painter(egui::LayerId::background()),
