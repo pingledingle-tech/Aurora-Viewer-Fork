@@ -8,7 +8,7 @@ name: Fork Windows test build
 
 on:
   push:
-    branches: [build/aurora-pr-fixes-19dec]
+    branches: [build/aurora-samletest-19dec]
   workflow_dispatch:
 
 permissions:
