@@ -2849,6 +2849,9 @@ fn each_joint_keeps_its_fk_choice_while_others_are_selected() {
     assert_eq!(editor.mode, Mode::Ik, "a joint not switched starts in its chain");
     editor.set_chain_ik(false, &rig, &original);
     assert_eq!(editor.mode, Mode::Direct);
+    // keys bake both goals into the clip: from here on only the FK choices
+    // say how each joint is picked again (#5358)
+    editor.goals.clear();
     // back to the wrist, through a joint that was never switched
     editor.select(head, &rig, &original);
     assert_eq!(editor.mode, Mode::Ik);
