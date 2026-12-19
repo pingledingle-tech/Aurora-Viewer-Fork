@@ -1,0 +1,50 @@
+# Fork only: runs clippy and the tests of the 19 December follow-up fixes
+# (FK choice per joint, mirrored parent in the Poser, emoji fade) merged on
+# Aurora main, and checks that the new tests fail on the code before the
+# fixes (never part of a fix branch or of a pull request to Aurora).
+name: Fork tests 19dec
+
+on:
+  push:
+    branches: [test/pr-fixes-19dec]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
+      - name: Rust
+        run: rustup toolchain install --profile minimal --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: fork-tests-19dec
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings -A dead-code
+      - name: Tests
+        run: cargo test --profile ci --workspace --locked -- ik_edit scene::ik floating_text emoji
+      - name: The new tests fail without the fixes
+        run: |
+          git show 17d8fbb200b160567fb5b4782c6966ced2ad6ffd -- crates/aurora-viewer/src/scene/ik.rs | git apply -R
+          git show 21d18ceeb2d5ed9435b639b88855a9aff500006f -- crates/aurora-viewer/src/ik_edit.rs crates/aurora-viewer/src/ik_edit/clip/couple.rs crates/aurora-viewer/src/ik_edit/enable.rs crates/aurora-viewer/src/ik_edit/poles.rs crates/aurora-viewer/src/ik_edit/pose.rs | git apply -R
+          git show 4de412531e6bdbf143e2bc361399cfd849256a96 -- crates/aurora-viewer/src/ui/floating_text.rs | git apply -R
+          git status --short
+          for t in a_face_joint_under_a_mirrored_parent_reaches_its_position_target each_joint_keeps_its_fk_choice_while_others_are_selected hover_text_emoji_fade_with_the_text; do
+            if cargo test --profile ci --workspace --locked -- "$t"; then
+              echo "::error::$t passed without its fix"; exit 1
+            fi
+            echo "$t fails without its fix, as expected"
+          done
