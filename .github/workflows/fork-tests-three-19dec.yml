@@ -1,0 +1,54 @@
+# Fork only: runs clippy and the tests of three 19 December fixes (Aurora
+# issues 5184, 6794 and 6609) merged on Aurora main, and checks that each new
+# test fails on the code without its fix (never part of a fix branch or of a
+# pull request to Aurora).
+name: Fork tests three 19dec
+
+on:
+  push:
+    branches: [test/three-fixes-19dec]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
+      - name: Rust
+        run: rustup toolchain install --profile minimal --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: fork-tests-three-19dec
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings -A dead-code
+      - name: Tests
+        run: cargo test --profile ci --workspace --locked -- scene::impostors ui::bidi ui::chat::view ui::chat::tests
+      - name: The new tests fail without the fixes
+        run: |
+          set -e
+          # 5184: rank by distance alone, as before
+          sed -i 's/(!in_view(i), OrderedDistance(d))/(false \&\& in_view(i), OrderedDistance(d))/' crates/aurora-viewer/src/scene/impostors.rs
+          # 6794: the keys left alone, as before
+          sed -i 's/            if content.has_focus()$/            if false \&\& content.has_focus()/' crates/aurora-viewer/src/ui/chat.rs
+          # 6609: the whole paragraph broken into rows, as before
+          sed -i 's/wrap.max_rows.saturating_sub(rows.len())/usize::MAX/' crates/aurora-viewer/src/ui/bidi.rs
+          git diff --stat
+          test "$(git diff --name-only | wc -l)" = 3
+          for t in avatars_behind_the_camera_take_no_place_among_the_fully_rendered page_keys_scroll_the_lines_that_have_the_keyboard a_one_row_label_measures_only_its_row; do
+            if cargo test --profile ci --workspace --locked -- "$t"; then
+              echo "::error::$t passed without its fix"; exit 1
+            fi
+            echo "$t fails without its fix, as expected"
+          done
