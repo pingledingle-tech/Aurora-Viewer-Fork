@@ -1,3 +1,23 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfloater.cpp, llui/llfloater.h, newview/llfloaterpreference.cpp,
+//   newview/llfloaterpreference.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloateraddtocontactset.cpp,
+//   newview/fsfloatercontactsetconfiguration.cpp,
+//   newview/fsfloatercontactsetconfiguration.h, newview/fspanelcontactsets.cpp
+//     (C) 2013 Cinder Roxley @ Second Life
+//     Boost Software License 1.0
+//   newview/lggcontactsets.cpp
+//     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
+//     originally LGPL 2.1 or later
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 // ----------------------------------------------------------------------------
 // Notice of indra/newview/fsfloatercontactsetconfiguration.cpp, kept as its licence asks:
 //
@@ -224,7 +244,7 @@ fn body(
     tab_bar(ui, p, &mut st.editor.tab, cfg.friends.len());
     ui.add_space(18.0);
     let rows_h = (ui.available_height() - FOOTER_H).max(0.0);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(("set-editor-tab", st.editor.tab as u8))
         .auto_shrink([false, false])
         .max_height(rows_h)
@@ -299,7 +319,7 @@ fn identity(ui: &mut egui::Ui, p: &Palette, world: &mut World, st: &mut Contacts
             let online = cfg
                 .friends
                 .iter()
-                .filter(|id| world.social.friends.iter().any(|f| f.id == **id && f.online))
+                .filter(|id| world.social.friends.any_entry(id, |f| f.online))
                 .count();
             let mut parts = vec![aurora_i18n::tr!("people-sets-people", count = cfg.friends.len())];
             if online > 0 {
@@ -1115,7 +1135,8 @@ fn replies(ui: &mut egui::Ui, p: &Palette, world: &mut World, st: &mut ContactsU
                 };
                 if enabled {
                     ui.add_space(8.0);
-                    let field = ui.add(
+                    let field = crate::ui::widgets::text_edit(
+                        ui,
                         egui::TextEdit::multiline(&mut texts[i])
                             .desired_rows(2)
                             .desired_width(f32::INFINITY),

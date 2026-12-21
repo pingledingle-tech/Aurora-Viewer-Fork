@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmessage/llexperiencecache.cpp, llmessage/llexperiencecache.h,
+//   newview/llpanelgroup.cpp, newview/llpanelgroup.h,
+//   newview/llpanelgroupexperiences.cpp, newview/llpanelgroupexperiences.h
+//     Copyright (C) 2010-2012, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The Experiences tab (LLPanelGroupExperiences, indra/newview/
 //! llpanelgroupexperiences.cpp, originally LGPL 2.1): the experiences the
 //! group owns (LLExperienceCache::getGroupExperiences), each with its name,
@@ -39,7 +52,7 @@ pub fn show(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, acti
         actions.push(GroupAction::LoadExperiences(v.id));
     }
     let p = c.p;
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("group_profile_experiences")
         .auto_shrink([false, false])
         .show(ui, |ui| {

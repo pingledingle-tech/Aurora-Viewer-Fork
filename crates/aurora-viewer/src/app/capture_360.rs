@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloater360capture.cpp, newview/llfloater360capture.h,
+//   newview/llviewercamera.cpp, newview/llviewercamera.h
+//     Copyright (C) 2010-2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The 360° snapshot on the app's side: a format of the photo window
 //! (`ui/snapshot.rs`), taken by its shutter. Port of LLFloater360Capture
 //! (indra/newview/llfloater360capture.cpp, originally LGPL 2.1): while the
@@ -631,7 +643,7 @@ impl App {
     fn capture_360_fail(&mut self, renderer: &mut Renderer, why: &str) {
         log::warn!("360 capture: {why}");
         self.capture_360_abandon(renderer, why);
-        self.snapshots.message = Some((aurora_i18n::tr!("capture-360-failed").to_owned(), true));
+        self.snapshots.say(aurora_i18n::tr!("capture-360-failed").to_owned(), true);
     }
 
     /// The panorama encoded and written at `path` on a worker.
@@ -705,7 +717,7 @@ impl App {
         {
             self.capture_360.saving = None;
             let result = saved.unwrap_or_else(|_| Err("the save ended without an answer".to_owned()));
-            self.snapshots.message = Some(match result {
+            let (text, error) = match result {
                 Ok(path) => {
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     self.snapshots.last_saved = Some(path);
@@ -715,7 +727,8 @@ impl App {
                     log::warn!("360 capture: not saved: {e}");
                     (aurora_i18n::tr!("capture-360-save-failed", error = e.as_str()).to_owned(), true)
                 }
-            });
+            };
+            self.snapshots.say(text, error);
         }
     }
 

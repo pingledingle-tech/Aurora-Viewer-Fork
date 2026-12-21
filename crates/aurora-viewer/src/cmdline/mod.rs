@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/settings.xml,
+//   newview/app_settings/settings_per_account.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   newview/chatbar_as_cmdline.cpp
+//     Copyright (c) 2010, Modular Systems
+//     3-clause BSD
+//     with changes by Liny Odell (its Firestorm port; mapto coordinates),
+//     Holy Gavenkrantz (FS:HG, bandwidth command), Zi Ree (camera position
+//     copy) and PanteraPolnocy (dice, camera paste, position tracking,
+//     output on a channel)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 // ----------------------------------------------------------------------------
 // Notice of indra/newview/chatbar_as_cmdline.cpp, kept as its licence asks:
 //
@@ -363,7 +382,7 @@ pub fn parse(text: &str, s: &ChatCommandSettings, mut roll: impl FnMut(u32) -> u
     if is(&s.bandwidth) {
         return i
             .int()
-            .map(|kbps| Command::Bandwidth(kbps.clamp(50, aurora_net::throttle::DEFAULT_KBPS as i32) as u32));
+            .map(|kbps| Command::Bandwidth(kbps.clamp(50, aurora_net::throttle::MAX_SETTING_KBPS as i32) as u32));
     }
     if is(&s.ao) {
         return Some(match i.word() {

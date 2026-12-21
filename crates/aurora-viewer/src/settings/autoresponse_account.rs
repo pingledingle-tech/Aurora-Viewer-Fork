@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/settings.xml,
+//   newview/app_settings/settings_per_account.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Tonya Souther (autoresponse modes and texts) and
+//     PanteraPolnocy (refusal modes, conferences ignored, away response)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The automatic responses of each account (#5024). The Legacy Viewer keeps
 //! the autorespond modes, the rejections and every response text in
 //! settings_per_account.xml (FSAutorespondMode, FSAutorespondNonFriendsMode,
@@ -160,8 +174,8 @@ impl Binding {
                 return;
             }
             *written = Some(account.clone());
-            // (released before the save is queued: with no thread to give
-            // it to, the queue writes it here, and a refusal takes the lock)
+            // (released before the save is queued: the save takes the lock
+            // on a refusal, wherever it runs, saves.rs)
         }
         let (path, written) = (self.path.clone(), Arc::clone(&self.written));
         crate::saves::replace(path.clone(), move || {

@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewercamera.cpp, newview/llviewercamera.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, camera FOV limits)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The Director in the app (`crate::director`, `ui/director.rs`): the view
 //! it takes for a keyframe, the camera it moves to one, the playback that
 //! hides the interface and the HUDs, the keys that end it, and its demo.
@@ -133,6 +145,17 @@ pub(super) struct DirectorState {
     /// The saved tracks' library, the montage, the thumbnails and the
     /// ffmpeg pack (`library.rs`).
     library: library::DirectorLibrary,
+}
+
+impl DirectorState {
+    /// A teleport arrival levelled the camera (`Camera::on_teleport_arrival`):
+    /// the roll the window gives back when it closes is level too, or
+    /// closing it would tilt the arrived view again.
+    pub(super) fn level_roll_on_close(&mut self) {
+        if let Some((_, roll)) = self.before.as_mut() {
+            *roll = 0.0;
+        }
+    }
 }
 
 impl App {
@@ -804,7 +827,13 @@ impl App {
         let live = self.director_live();
         let (rows, _) = self.photo_isolate_rows();
         let mut isolate = Vec::new();
-        self.director_refresh_choices();
+        // The animations a keyframe can start are read from the whole
+        // inventory: ~30 ms on an account of 300,000 items, at every change
+        // of the inventory (each wear, each folder read). Only the open
+        // window lists them.
+        if self.panels.director {
+            self.director_refresh_choices();
+        }
         let (ffmpeg, formats) = match &self.director.ffmpeg {
             Ffmpeg::Ready(tool) => (
                 Some(Some(tool.path.as_path())),
@@ -1251,5 +1280,20 @@ impl App {
             self.director.demo_record = false;
             self.director.record_request = ready;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_levelled_arrival_levels_the_roll_given_back_on_close() {
+        let mut state = DirectorState::default();
+        state.level_roll_on_close();
+        assert_eq!(state.before, None);
+        state.before = Some((1.0, 0.4));
+        state.level_roll_on_close();
+        assert_eq!(state.before, Some((1.0, 0.0)));
     }
 }

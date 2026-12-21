@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/ao.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/aoengine.cpp, newview/aoengine.h, newview/aoset.cpp
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! A group's page in the AO window: its summary, then every slot of the group,
 //! each showing what it holds. The open slot unfolds its editor in place
 //! (`slot`); an animation dropped from the inventory onto any slot goes into
@@ -116,7 +131,7 @@ pub(super) fn show(
         // window, and the slots' remove buttons with it
         ui.add(egui::Label::new(RichText::new(aurora_i18n::tr!("ao-page-hint")).small().color(p.muted)).wrap());
     });
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(("ao_slots", set.id, category.index(), state.essentials))
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -440,7 +455,7 @@ pub(super) fn movement(
         experimental_tag(ui, p, egui::pos2(tag.right() - 4.0, tag.center().y), false);
     });
     ui.label(RichText::new(aurora_i18n::tr!("ao-movement-intro")).color(p.muted));
-    let actions = egui::ScrollArea::vertical()
+    let actions = crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("ao_movement")
         .auto_shrink([false, false])
         .show(ui, |ui| movement.show(ui, p, prefs, status))

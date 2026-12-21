@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloatertools.cpp, newview/llfloatertools.h,
+//   newview/llpanelobject.cpp, newview/llpanelobject.h,
+//   newview/llselectmgr.cpp, newview/llselectmgr.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Compact Aurora build workspace. Five sections reorganize the
 //! LLFloaterTools / LLPanelObject controls without changing their commands.
 
@@ -768,7 +781,7 @@ fn section_column(
         // so a width that follows the bar would show it, narrow, fit, hide it
         // and widen again on every frame (#1092).
         let width = crate::ui::widgets::scrolled_width(ui).max(1.0);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(("c3_section", tab))
             .max_height(height)
             .auto_shrink([false, false])

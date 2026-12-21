@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfloater.cpp, llui/llfloater.h, newview/llfloatermyscripts.cpp,
+//   newview/llfloatermyscripts.h, llui/llfloaterreg.cpp, llui/llfloaterreg.h,
+//   newview/llfloaterscriptlimits.cpp, newview/llfloaterscriptlimits.h
+//     Copyright (C) 2010-2019, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Script info" of About Land: the script memory and URLs of the parcels
 //! of the selected parcel's owner in the region, object by object
 //! (LLFloaterScriptLimits, llfloaterscriptlimits.cpp: LandResources, then
@@ -327,7 +340,7 @@ fn parcel_tab(ui: &mut egui::Ui, p: &Palette, st: &mut ScriptsUi, v: &View, worl
         .visible
         .iter()
         .position(|index| st.selected.contains(&table.rows[*index].object.id));
-    widgets::search_scroll_to_row(ui, egui::ScrollArea::vertical(), selected_row, 24.0)
+    widgets::search_scroll_to_row(ui, crate::ui::scroll_area::ScrollArea::vertical(), selected_row, 24.0)
         .id_salt("land_scripts_parcel")
         .max_height(list_h)
         .min_scrolled_height(list_h)
@@ -487,7 +500,7 @@ fn mine_tab(ui: &mut egui::Ui, p: &Palette, st: &mut ScriptsUi, world: &mut Worl
     let list_h = (ui.available_height() - 40.0).max(0.0);
     let old_spacing = ui.spacing().item_spacing.y;
     ui.spacing_mut().item_spacing.y = 1.0;
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("land_scripts_mine")
         .max_height(list_h)
         .min_scrolled_height(list_h)

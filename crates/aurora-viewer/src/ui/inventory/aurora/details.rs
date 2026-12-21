@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   newview/llfloaterproperties.cpp, newview/llfloaterproperties.h,
+//   newview/llpreviewsound.cpp, newview/llpreviewsound.h,
+//   newview/llpreviewtexture.cpp, newview/llpreviewtexture.h,
+//   newview/llsidepaneliteminfo.cpp, newview/llsidepaneliteminfo.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! What Aurora's inventory window says of its selection: a card at the
 //! bottom of the narrow and medium widths (picture, name, type and
 //! creator, your rights and the next owner's, the main actions) and the
@@ -648,17 +663,19 @@ fn preview(
             );
             match text {
                 Some(PaneText::Text(text)) => {
-                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut inner, |ui| {
-                        // the embedded items' marks, one character each
-                        let shown: String = text
-                            .chars()
-                            .map(|c| if ('\u{F0000}'..='\u{10FFFF}').contains(&c) { '•' } else { c })
-                            .collect();
-                        #[cfg(test)]
-                        ui.ctx()
-                            .data_mut(|d| d.insert_temp(egui::Id::unique("inventory_preview_text"), shown.clone()));
-                        ui.add(egui::Label::new(egui::RichText::new(shown).size(12.5).color(p.ink)).wrap());
-                    });
+                    crate::ui::scroll_area::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(&mut inner, |ui| {
+                            // the embedded items' marks, one character each
+                            let shown: String = text
+                                .chars()
+                                .map(|c| if ('\u{F0000}'..='\u{10FFFF}').contains(&c) { '•' } else { c })
+                                .collect();
+                            #[cfg(test)]
+                            ui.ctx()
+                                .data_mut(|d| d.insert_temp(egui::Id::unique("inventory_preview_text"), shown.clone()));
+                            ui.add(egui::Label::new(egui::RichText::new(shown).size(12.5).color(p.ink)).wrap());
+                        });
                 }
                 Some(PaneText::Unavailable(reason)) => {
                     inner.label(egui::RichText::new(reason).size(12.5).color(p.muted));

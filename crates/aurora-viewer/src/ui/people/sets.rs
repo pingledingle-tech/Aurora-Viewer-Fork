@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloateraddtocontactset.cpp,
+//   newview/fsfloatercontactsetconfiguration.cpp,
+//   newview/fsfloatercontactsetconfiguration.h,
+//   newview/fspanelcontactsets.cpp, newview/fspanelcontactsets.h
+//     (C) 2013 Cinder Roxley @ Second Life
+//     Boost Software License 1.0
+//   newview/lggcontactsets.cpp, newview/lggcontactsets.h
+//     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
+//     originally LGPL 2.1 or later
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 // ----------------------------------------------------------------------------
 // Notice of indra/newview/fspanelcontactsets.cpp (the same one heads
 // fsfloatercontactsetconfiguration.cpp and fsfloateraddtocontactset.cpp), kept as its licence asks:
@@ -199,7 +216,7 @@ fn members_pane(ui: &mut egui::Ui, c: &mut Ctx, data: &super::RadarData, st: &mu
     st.sel.retain(|id| ids.contains(id));
     let bar = !st.sel.is_empty();
     let rows_h = (ui.available_height() - if bar { BAR_H + 10.0 } else { 4.0 }).max(0.0);
-    let area = egui::ScrollArea::vertical()
+    let area = crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("people-sets-rows")
         .auto_shrink([false, false])
         .max_height(rows_h)

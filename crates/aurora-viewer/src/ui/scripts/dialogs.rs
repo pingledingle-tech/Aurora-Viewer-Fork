@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloatersearchreplace.cpp, newview/llfloatersearchreplace.h
+//     Copyright (c) 2010-2013, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLFloaterSearchReplace and script preferences (Firestorm, LGPL 2.1).
 
 use super::{
@@ -400,7 +411,7 @@ impl Preferences {
         Floater::new(Self::WINDOW, aurora_i18n::tr!("script-preferences-title"),
             ctx.content_rect().center() - Vec2::new(255.0, 330.0), Vec2::new(510.0, 660.0))
             .show(ctx, p, &mut self.open, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
+                crate::ui::scroll_area::ScrollArea::vertical().show(ui, |ui| {
                     ui.label(aurora_i18n::tr!("script-preferences-colors"));
                     egui::Grid::new("script_colors").num_columns(4).show(ui, |ui| {
                         for (i, role) in ColorRole::ALL.into_iter().enumerate() {
@@ -546,7 +557,7 @@ impl Help {
             }
             if let Some(entry) = reference::get(&self.keyword, self.lua) {
                 ui.label(RichText::new(&entry.signature).monospace().color(p.teal));
-                egui::ScrollArea::vertical().max_height(225.0).show(ui, |ui| {
+                crate::ui::scroll_area::ScrollArea::vertical().max_height(225.0).show(ui, |ui| {
                     ui.label(&entry.tooltip);
                 });
                 ui.hyperlink_to(aurora_i18n::tr!("script-help-wiki"), reference::url(&entry.name, self.lua));

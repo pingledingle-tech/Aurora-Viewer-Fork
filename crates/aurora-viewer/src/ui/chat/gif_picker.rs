@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The GIF picker of the Conversations field (#932), the emoji picker's
 //! sibling: a tab per service (GIPHY, KLIPY: their terms keep their
 //! results apart), a search that waits for the typing to pause, the
@@ -647,7 +659,7 @@ impl GifPicker {
         // ---- the categories, while nothing is typed
         self.fetch_categories(&ctx, tab);
         let chips: Vec<Category> = self.categories.get(&tab).cloned().unwrap_or_default();
-        egui::ScrollArea::horizontal()
+        crate::ui::scroll_area::ScrollArea::horizontal()
             .id_salt("gif_picker_categories")
             .max_height(26.0)
             .auto_shrink([false, true])
@@ -758,7 +770,7 @@ impl GifPicker {
         let mut last_row_shown = false;
         let mut next_frame: Option<Duration> = None;
         ui.spacing_mut().item_spacing = egui::vec2(GAP, GAP);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(("gif_picker_grid", tab, self.favorites, self.recent))
             .max_height(GRID_H)
             .min_scrolled_height(GRID_H)

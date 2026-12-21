@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewermenu.cpp
+//     Copyright (C) 2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Worn bridge lifecycle and the single Movelock action used by all inputs.
 use super::*;
 use uuid::Uuid;
@@ -90,7 +101,9 @@ impl App {
         self.bridge_runtime.set_enabled(self.settings.use_bridge, Instant::now());
         let prefs = self.settings.bridge.entry(self.world.agent_id).or_default();
         let effective = self.native_anchor.bridge_preferences(*prefs);
-        self.bridge_runtime.update(&mut self.world, &effective, online, Instant::now());
+        let interrupted = self.net.stats.connectivity.interrupted();
+        self.bridge_runtime
+            .update_in_world(&mut self.world, &effective, interrupted, Instant::now());
         self.egui_ctx
             .data_mut(|d| d.insert_temp(egui::Id::unique("movelock_requested"), prefs.enabled));
         if self.demo {
@@ -116,8 +129,9 @@ impl App {
         for command in std::mem::take(&mut self.bridge_runtime.commands) {
             self.send(command);
         }
-        let endpoint = self.sync_bridge_queries();
-        let (command, message) = self.bridge_services.update(endpoint.as_ref(), Instant::now());
+        let (command, message) =
+            self.bridge_services
+                .update_world(&self.world, self.bridge_runtime.query_endpoint(), interrupted, Instant::now());
         if let Some(command) = command {
             self.send(command);
         }
@@ -125,6 +139,7 @@ impl App {
             self.world.system_message(message);
         }
         if self.demo
+            && !interrupted
             && self.frame_count == 700
             && std::env::var("AURORA_DEMO_BRIDGE_QUERY").is_ok_and(|m| matches!(m.as_str(), "scripts" | "object" | "error"))
         {
@@ -144,15 +159,15 @@ impl App {
         }
     }
     pub(super) fn sync_bridge_queries(&mut self) -> Option<aurora_net::bridge::Endpoint> {
-        let endpoint = if self.in_world() && !self.world.teleporting {
+        let endpoint = if self.in_world() {
             self.bridge_runtime.query_endpoint()
         } else {
             None
         };
-        if let Some(message) = self
+        let (endpoint, message) = self
             .bridge_services
-            .sync(self.world.agent_id, self.world.main_region, endpoint.as_ref())
-        {
+            .sync_world(&self.world, endpoint, self.net.stats.connectivity.interrupted());
+        if let Some(message) = message {
             self.world.system_message(message);
         }
         endpoint

@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsradarmenu.cpp, newview/fsradarmenu.h
+//     Copyright (c) 2013 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/lllistcontextmenu.cpp, newview/lllistcontextmenu.h,
+//   newview/llpanelpeople.cpp, newview/llpanelpeople.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The pieces the lists of People share in Aurora's look (the mock-up's
 //! rows): a row's face, its round picture and status dot, its two lines of
 //! names, the fixed controls laid out from the right edge (what does not
@@ -567,6 +582,14 @@ pub(super) fn list_menu(resp: &egui::Response, p: &Palette, world: &World, scope
     menu::context_menu(resp, p, |ui| {
         if several {
             context::avatars_menu(ui, p, world, sel);
+            // several friends of the friend list: their online status, and
+            // the Invisible status, as in the Contacts list's menu
+            if scope == NameScope::Roster && sel.iter().all(|id| world.social.is_friend(id)) {
+                menu::separator(ui, p);
+                for (friend, rights) in context::online_status_items(ui, p, world, sel) {
+                    context::request(ui.ctx(), context::CtxAction::GrantRights { friend, rights });
+                }
+            }
         } else if scope == NameScope::Roster {
             context::avatar_roster_menu(ui, p, world, id, kind);
         } else {

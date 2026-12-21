@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llselectmgr.cpp, newview/llselectmgr.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/vjlocalmesh.cpp
+//     Copyright (C) 2022, Vaalith Jinn
+//     Authors: Vaalith Jinn
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Bounded, versioned rest-mesh snapshots. No file paths or simulator assets
 //! are accepted. Skinning uses the normal local mesh pipeline (VJLocalMeshObject,
 //! indra/newview/vjlocalmesh.cpp); the live transport is an Aurora extension.
@@ -103,6 +118,10 @@ pub struct Mesh {
     pub source_id: Option<Uuid>,
     #[serde(default)]
     pub link: Option<Link>,
+    /// `lod-inputs`: 16 hex digits, a hash of what the add-on prepares the
+    /// source's lower levels from (`PreparedSource::import_digest`).
+    #[serde(default)]
+    pub lod_inputs: Option<String>,
     pub joints: Vec<String>,
     /// Column-major inverse binds in metres, in SL's Z-up coordinate frame.
     pub inverse_bind: Vec<[f32; 16]>,
@@ -136,6 +155,9 @@ pub struct Corner {
 #[derive(Clone)]
 pub struct Prepared {
     pub revision: u64,
+    /// The connection it came over (`Shared::session`): Blender numbers
+    /// revisions within one connection.
+    pub session: u64,
     pub meshes: Vec<PreparedMesh>,
     pub triangles: usize,
     pub images: Vec<PreparedImage>,
@@ -155,6 +177,10 @@ pub struct PreparedSource {
     /// transport thread: the window tells which object a revision changed
     /// (`Live::changed`).
     pub digest: u64,
+    /// What Blender prepares the source's lower levels from (each level's
+    /// settings, the mesh it takes and that mesh's edits), hashed by the
+    /// add-on: not part of the geometry, so not of `digest` either.
+    pub lod_inputs: Option<u64>,
 }
 
 /// Static object origins in the same baked coordinate frame as the vertices.
@@ -166,6 +192,16 @@ pub struct Link {
     pub offset: [f32; 3],
 }
 impl PreparedSource {
+    /// The digest the import window follows (`Imports::report_streamed`):
+    /// the geometry's, and what the lower levels are prepared from, so a
+    /// change to a level alone asks Blender for the levels again without
+    /// touching the preview or its thumbnail.
+    pub fn import_digest(&self) -> u64 {
+        use std::hash::BuildHasher;
+        self.lod_inputs.map_or(self.digest, |inputs| {
+            foldhash::fast::FixedState::with_seed(0).hash_one((self.digest, inputs))
+        })
+    }
     pub fn rigged(&self) -> bool {
         self.scene.models.iter().any(|model| model.skin.is_some())
     }
@@ -327,6 +363,13 @@ pub(super) fn prepare_snapshot(
         if source.is_nil() || !source_ids.insert(source) {
             return Err(aurora_i18n::tr!("blender-live-invalid-source").into());
         }
+        let lod_inputs = match &mesh.lod_inputs {
+            None => None,
+            Some(text) if mesh.source_id.is_some() && text.len() == 16 && text.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                u64::from_str_radix(text, 16).ok()
+            }
+            Some(_) => return Err(aurora_i18n::tr!("blender-live-invalid-source").into()),
+        };
         let mut scene = Scene::default();
         let count = mesh.joints.len();
         if count > 110 || count != mesh.inverse_bind.len() {
@@ -494,6 +537,7 @@ pub(super) fn prepare_snapshot(
             link: mesh.link,
             scene: Arc::new(scene),
             digest: 0,
+            lod_inputs,
         });
     }
     for source in &mut sources {
@@ -536,6 +580,7 @@ pub(super) fn prepare_snapshot(
     meshes.sort_by_key(|mesh| sources.iter().position(|source| source.id == mesh.source));
     Ok(Prepared {
         revision: snapshot.revision,
+        session: 0,
         meshes,
         triangles,
         images,

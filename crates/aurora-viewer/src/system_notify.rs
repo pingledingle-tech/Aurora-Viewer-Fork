@@ -1,3 +1,23 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/growl_notifications.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   newview/desktopnotifierlinux.cpp
+//     Copyright (c) 2010 Discrete Dreamscape All rights reserved
+//     3-clause BSD
+//   newview/growlmanager.cpp
+//     Copyright (c) 2010 Katharine Berry All rights reserved
+//     3-clause BSD
+//   newview/growlnotifierwin.cpp
+//     Copyright (c) 2009, Greg Hendrickson (LordGregGreg Back)
+//     3-clause BSD
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 // ----------------------------------------------------------------------------
 // Notice of indra/newview/growlnotifierwin.cpp, kept as its licence asks:
 //
@@ -246,7 +266,7 @@ fn run(rx: Receiver<Toast>, _clicks: Sender<u64>) {
 #[cfg(any(windows, target_os = "linux"))]
 fn icon_file() -> Option<std::path::PathBuf> {
     let dir = crate::settings::cache_dir();
-    let name = format!("notification-icon-{}.png", crate::app::LOGO_PNG.len());
+    let name = format!("notification-icon-{}.png", crate::app::logo_png().len());
     let path = dir.join(&name);
     if path.exists() {
         return Some(path);
@@ -261,7 +281,7 @@ fn icon_file() -> Option<std::path::PathBuf> {
             }
         }
     }
-    let img = match image::load_from_memory(crate::app::LOGO_PNG) {
+    let img = match image::load_from_memory(crate::app::logo_png()) {
         Ok(img) => img.resize(256, 256, image::imageops::FilterType::Triangle),
         Err(e) => {
             log::warn!("system notifications: logo not decoded ({e})");

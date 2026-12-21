@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloatersearch.cpp, newview/fsfloatersearch.h
+//     Copyright (C) 2012, Cinder Roxley
+//     originally LGPL 2.1 only
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   newview/llgroupactions.cpp, newview/llgroupactions.h,
+//   newview/llpaneleventinfo.cpp, newview/llpaneleventinfo.h,
+//   llinventory/llparcel.cpp, llinventory/llparcel.h,
+//   llui/llscrolllistctrl.cpp, llui/llscrolllistctrl.h,
+//   newview/llviewermedia.cpp, newview/llviewermedia.h
+//     Copyright (C) 2010-2025, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Search": Firestorm's legacy search floater (FSFloaterSearch,
 //! indra/newview/fsfloatersearch.cpp, floater_fs_search.xml and
 //! panel_fs_search_legacy_*.xml, originally LGPL 2.1) drawn the Aurora way:
@@ -282,7 +301,7 @@ fn web_place_details(ui: &mut egui::Ui, c: &mut Ctx, key: Key, actions: &mut Vec
             actions.push(SearchAction::WebPlaceMap(key));
         }
     });
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(("web-place-details", key))
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -647,10 +666,8 @@ impl SearchUi {
     }
 
     /// The web page that has the keyboard, if any.
-    pub fn focused_web(&mut self) -> Option<&mut aurora_media::MediaPlugin> {
-        (self.tab() == Tab::Web && self.web.focused)
-            .then(|| self.web.plugin_mut())
-            .flatten()
+    pub fn focused_web(&mut self) -> Option<&mut WebView> {
+        (self.tab() == Tab::Web && self.web.focused && self.web.running()).then_some(&mut self.web)
     }
 
     /// Demo: the text typed in the tab's field (the price field of the land
@@ -1059,6 +1076,8 @@ impl SearchUi {
         }
         ui.add_space(4.0);
         let size = Vec2::new(ui.available_width(), (ui.available_height() - 2.0).max(120.0));
+        // the links its page opens in a new window leave without the session
+        self.web.redact_session(env.session);
         self.web.show(ui, p, env.paths, env.browser, env.cookie, size);
     }
 }
@@ -1125,7 +1144,7 @@ fn results(ui: &mut egui::Ui, c: &mut Ctx, list: &List, actions: &mut Vec<Search
     let footer_h = 30.0;
     let rows_h = (ui.available_height() - footer_h).max(60.0);
     let rows = list.sorted();
-    let out = egui::ScrollArea::vertical()
+    let out = crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(("search-rows", tab.index()))
         .auto_shrink([false, false])
         .max_height(rows_h)

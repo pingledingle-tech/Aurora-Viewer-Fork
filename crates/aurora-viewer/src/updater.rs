@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! UI-owned update state; HTTP, hashing, extraction and helper startup run on
 //! workers. Optional policy follows Firestorm's UpdaterServiceSetting (0/1/3).
 //!
@@ -190,6 +201,23 @@ impl Updater {
         let enabled = checks_enabled();
         let rollback = std::env::var_os(aurora_updater::install::ROLLBACK_ENV).is_some();
         let rollback_reason = if rollback { aurora_updater::install::failed_update() } else { None };
+        // what earlier updates left beside the folder; a viewer an update's
+        // helper started leaves its own transaction to `acknowledge_frame`
+        // or `failed_update`, and the rest to the next start
+        if enabled
+            && !rollback
+            && !aurora_updater::install::started_by_update()
+            && let Some(folder) = std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
+        {
+            let spawned = std::thread::Builder::new()
+                .name("aurora-update-sweep".into())
+                .spawn(move || aurora_updater::install::sweep_leftovers(&folder));
+            if let Err(e) = spawned {
+                log::warn!("update: no thread to sweep earlier updates' folders ({e})");
+            }
+        }
         let source = test.map(|t| t.source.clone()).unwrap_or_default();
         let mut this = Self {
             state: if rollback { State::Rollback } else { State::Idle },

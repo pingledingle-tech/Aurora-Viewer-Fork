@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llpanelmaininventory.cpp, newview/llpanelmaininventory.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Where the explorer is, as Windows Explorer's address bar and Dolphin's
 //! location bar show it: the folders from the top down, each a link back
 //! to it and a place to drop cargo into; the chevron after a folder lists
@@ -310,7 +321,7 @@ pub(super) fn show(
         let next = path.get(index + 1).copied();
         let mut chosen = None;
         menu::dropdown(&chevron, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
-            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+            crate::ui::scroll_area::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                 for (id, name) in &children {
                     if menu::check(ui, p, "folder-filled", name, Some(*id) == next, true) {
                         chosen = Some(*id);

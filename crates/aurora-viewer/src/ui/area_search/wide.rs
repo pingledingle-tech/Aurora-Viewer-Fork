@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsareasearch.cpp
+//     Copyright (c) 2012 Techwolf Lupindo
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The Area Search window: a board of tiles (the selected objects in 3D, the
 //! list, the distance, owners, what is for sale, the filters). Any tile grows,
 //! the others staying beside it.
@@ -63,13 +74,15 @@ pub(super) fn show(state: &mut AreaSearchUi, ui: &mut egui::Ui, p: &Palette, env
         height
     };
     if height > area.height() + 1.0 {
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            // the area in sight: the rows take their least height, a grown
-            // tile the area's
-            let area = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), area.height()));
-            let height = draw(ui, area);
-            ui.allocate_space(Vec2::new(area.width(), height));
-        });
+        crate::ui::scroll_area::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                // the area in sight: the rows take their least height, a grown
+                // tile the area's
+                let area = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), area.height()));
+                let height = draw(ui, area);
+                ui.allocate_space(Vec2::new(area.width(), height));
+            });
     } else {
         draw(ui, area);
         ui.advance_cursor_after_rect(area);
@@ -527,7 +540,7 @@ fn filters(state: &mut AreaSearchUi, ui: &mut egui::Ui, p: &Palette, d: &Digest,
         Form::Grown => {
             let foot = 40.0 * crate::ui::fonts::scale(ui.ctx()).max(1.0);
             let height = (ui.available_height() - foot).max(60.0);
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("area_search_sheet")
                 .max_height(height)
                 .auto_shrink([false, false])

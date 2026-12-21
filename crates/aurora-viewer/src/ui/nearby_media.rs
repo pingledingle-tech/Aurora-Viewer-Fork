@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llpanelnearbymedia.cpp, newview/llpanelnearbymedia.h,
+//   newview/llstatusbar.cpp, newview/llstatusbar.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The nearby media panel, under the top bar's media button: every media
 //! around with its tick, Start all / Stop all, a Show choice, and the
 //! controls of the selected one (play, pause, stop, volume, mute, zoom).
@@ -197,7 +209,7 @@ fn body(ui: &mut egui::Ui, p: &Palette, st: &mut NearbyMediaUi, rows: &[Row], zo
     if shown.is_empty() {
         ui.label(RichText::new(aurora_i18n::tr!("ui-nearby-media-none")).size(12.0).color(p.muted));
     } else {
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .max_height(LIST_HEIGHT)
             .auto_shrink([false, true])
             .show(ui, |ui| {

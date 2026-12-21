@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloateropenobject.cpp, newview/llfloateropenobject.h,
+//   newview/llpanelobjectinventory.cpp, newview/llpanelobjectinventory.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The Open window uses the same selection and transfer/drop rules as Build >
 //! Contents (LLPanelObjectInventory, indra/newview/llpanelobjectinventory.cpp).
 use super::ContentsAction;
@@ -97,7 +109,7 @@ pub(crate) fn shortcuts(
             && world
                 .objects
                 .index_of_uuid(&object)
-                .is_some_and(|idx| build.contents_editable(world, idx))
+                .is_some_and(|idx| build.contents_removable(world, idx))
         {
             let ids: Vec<_> = items
                 .iter()
@@ -165,10 +177,10 @@ pub(super) fn show(
 ) -> Vec<ContentsAction> {
     let mut selection = ui.ctx().data(|d| d.get_temp::<Selection>(state_id())).unwrap_or_default();
     selection.sync(object, items.iter().map(|item| item.id).collect(), ui.layer_id());
-    let editable = world
+    let removable = world
         .objects
         .index_of_uuid(&object)
-        .is_some_and(|idx| build.contents_editable(world, idx));
+        .is_some_and(|idx| build.contents_removable(world, idx));
     let mut actions = Vec::new();
     let mut batch = selected_items(&selection, object, items);
     let zone = egui::Frame::new()
@@ -192,7 +204,7 @@ pub(super) fn show(
                 selection.items.clear();
                 batch.clear();
             }
-            egui::ScrollArea::both()
+            crate::ui::scroll_area::ScrollArea::both()
                 .max_width(ui.available_width())
                 .max_height(height)
                 .min_scrolled_height(height)
@@ -292,7 +304,7 @@ pub(super) fn show(
                                 if menu::item_tip(ui, p, "briefcase-filled", label, transfers.is_ok(), tip) {
                                     actions.push(ContentsAction::Take(object, taken.to_vec()));
                                 }
-                                if menu::item_if(ui, p, "trash-filled", aurora_i18n::tr!("common-delete"), editable) {
+                                if menu::item_if(ui, p, "trash-filled", aurora_i18n::tr!("common-delete"), removable) {
                                     actions.push(ContentsAction::Remove(object, taken.iter().map(|item| item.item_id).collect()));
                                     selection.items.clear();
                                 }

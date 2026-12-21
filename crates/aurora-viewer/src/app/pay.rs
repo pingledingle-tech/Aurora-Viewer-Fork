@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterpay.cpp, newview/llfloaterpay.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, payment confirmation)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Application bridge for the Pay windows (`ui/pay.rs`): the look chosen in
 //! Preferences › Aurora, what they ask for, and the demo's scenario.
 
@@ -24,7 +36,7 @@ impl App {
         let (confirm, threshold) = (self.settings.confirm_payments, self.settings.payment_confirm_threshold);
         let rules = ui::pay::Rules {
             classic,
-            contactless: self.settings.pay_contactless && !self.pay_ui.demo_button,
+            contactless: (self.settings.pay_contactless || self.pay_ui.demo_terminal) && !self.pay_ui.demo_button,
             confirm,
             threshold,
             reduce_motion: self.settings.reduce_motion,
@@ -74,7 +86,7 @@ impl App {
         }
     }
 
-    /// AURORA_DEMO_PAY=resident|short|confirm|sent|group|hold|button|classic
+    /// AURORA_DEMO_PAY=resident|short|confirm|sent|group|terminal|hold|button|classic
     /// (docs/TESTING.md): the Pay window in that state, Nova as the payee.
     /// An object's payment is AURORA_DEMO_ACTIONS=pay.
     pub(super) fn demo_pay(&mut self) {
