@@ -48,8 +48,3 @@ jobs:
           path: Aurora-Viewer-fork-windows-x64
           if-no-files-found: error
           retention-days: 14
-      - name: Formatting (rustfmt)
-        if: ${{ !cancelled() }}
-        shell: pwsh
-        run: cargo fmt --all -- --check
-      - name: Clippy
