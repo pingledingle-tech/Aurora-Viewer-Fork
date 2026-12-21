@@ -1,0 +1,36 @@
+# Fork only: fmt, clippy and every test on Linux for the live-pose branch
+# rebuilt on current main (feat/livemesh-pose-21dec). No Windows build here.
+name: Fork Linux tests (live poses)
+
+on:
+  push:
+    branches: [test/livemesh-pose-21dec]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
+      - name: Rust
+        run: rustup toolchain install --profile minimal --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: fork-livemesh-pose-21dec
+      - name: Formatting
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings -A dead-code
+      - name: All tests
+        if: ${{ !cancelled() }}
+        run: cargo test --profile ci --workspace --locked
