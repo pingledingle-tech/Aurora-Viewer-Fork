@@ -59,7 +59,7 @@ fn portal_clip(r:DrawRecord,p:vec3<f32>) {{}}
 fn sample_tex(t:u32,uv:vec2<f32>)->vec4<f32> {{return vec4<f32>(1.0);}}
 fn eval_material(v:VsOut,front:bool)->Material {{return Material(records[v.record].base_color);}}
 fn legacy_may_glare(r:DrawRecord,m:Material,p:vec3<f32>,f:vec2<f32>)->bool {{return false;}}
-fn rain_veiled(c:vec3<f32>,w:vec3<f32>)->vec3<f32> {{return c;}}
+fn rain_veiled(c:vec3<f32>,w:vec3<f32>,_portal:bool)->vec3<f32> {{return c;}}
 fn shade_material(v:VsOut,m:Material)->Material {{return m;}}
 fn rez_alpha(r:DrawRecord,v:VsOut)->f32 {{return 1.0;}}
 fn depth_normal(n:vec3<f32>,front:bool,cur:vec4<f32>,prev:vec4<f32>,c:f32)->vec4<f32> {{return vec4<f32>(1.0);}}
@@ -498,6 +498,11 @@ fn evaluate_with_texels(source: &str, inputs: &[[f32; 4]], texels: Option<&[u8; 
     let _gpu = crate::test_gpu::lock();
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+    Some(evaluate_on_adapter(&adapter, source, inputs, texels))
+}
+
+/// The caller holds the GPU lock while selecting and using the adapter.
+pub(crate) fn evaluate_on_adapter(adapter: &wgpu::Adapter, source: &str, inputs: &[[f32; 4]], texels: Option<&[u8; 32]>) -> Vec<f32> {
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("rule GPU device");
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("production blended rule"),
@@ -601,7 +606,7 @@ fn evaluate_with_texels(source: &str, inputs: &[[f32; 4]], texels: Option<&[u8; 
     readback.map_async(wgpu::MapMode::Read, .., |result| result.expect("rule readback"));
     device.poll(wgpu::PollType::wait_indefinitely()).expect("rule completion");
     let bytes = readback.get_mapped_range(..).expect("rule results");
-    Some(bytemuck::pod_collect_to_vec(&bytes))
+    bytemuck::pod_collect_to_vec(&bytes)
 }
 
 #[test]
@@ -1598,7 +1603,7 @@ struct Material {{color:vec4<f32>}};
 struct Shaded {{color:vec4<f32>}};
 fn eval_material(v:VsOut,front:bool)->Material {{return Material(vec4<f32>(0.25,0.25,0.25,given.x));}}
 fn legacy_may_glare(r:DrawRecord,m:Material,p:vec3<f32>,f:vec2<f32>)->bool {{return given.y>0.5;}}
-fn rain_veiled(c:vec3<f32>,w:vec3<f32>)->vec3<f32> {{return c;}}
+fn rain_veiled(c:vec3<f32>,w:vec3<f32>,_portal:bool)->vec3<f32> {{return c;}}
 fn shade_material(v:VsOut,m:Material)->Shaded {{
     lit+=1.0;
     return Shaded(vec4<f32>(m.color.rgb,max(m.color.a,select(0.0,given.z,given.y>0.5))));
